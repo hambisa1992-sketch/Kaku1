@@ -1,0 +1,970 @@
+import * as cheerio from 'cheerio';
+import { XMLParser } from 'fast-xml-parser';
+import { and, eq, lte, or, isNull, sql } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import {
+  economicIndicators,
+  ingestionJobs,
+  knowledgeRecords,
+  knowledgeRecordVersions,
+  sources,
+} from '../db/schema.ts';
+import { isSafeHttpUrl, sanitizeUntrustedText, sha256, slugify } from '../lib/security.ts';
+import { aiProvider } from './aiProvider.ts';
+import { linkRecordToEntities } from './knowledgeGraph.ts';
+import { deriveEvidenceClassification, deriveImplementationStatus } from './nationalMemory.ts';
+
+const xmlParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  trimValues: true,
+});
+
+export interface ParsedFeedItem {
+  title: string;
+  link: string;
+  pubDate: string;
+  excerpt: string;
+}
+
+export function stripHtmlToText(html: string): string {
+  const $ = cheerio.load(html || '');
+  $('script, style, iframe, noscript').remove();
+  return sanitizeUntrustedText($.text(), 600);
+}
+
+export function extractRssItems(xmlBody: string): ParsedFeedItem[] {
+  const parsed = xmlParser.parse(xmlBody) as Record<string, unknown>;
+  const items: ParsedFeedItem[] = [];
+
+  // RSS 2.0 (<rss><channel><item>) OR RDF/RSS 1.0 (<rdf:RDF><item>)
+  const rssChannel = (parsed.rss as { channel?: { item?: unknown } } | undefined)?.channel;
+  const rdfRoot = parsed['rdf:RDF'] as { item?: unknown } | undefined;
+  const rawRssItems = rssChannel?.item || rdfRoot?.item;
+
+  if (rawRssItems) {
+    const list = Array.isArray(rawRssItems) ? rawRssItems : [rawRssItems];
+    for (const entry of list.slice(0, 20)) {
+      const item = entry as Record<string, unknown>;
+      const titleRaw =
+        typeof item.title === 'object' && item.title !== null
+          ? (item.title as Record<string, unknown>)['#text']
+          : item.title;
+      const titleDecoded = cheerio.load(`<span>${String(titleRaw || '')}</span>`).text();
+      const title = sanitizeUntrustedText(titleDecoded, 280);
+      const link = String(item.link || '').trim();
+      const pubDate = String(
+        item.pubDate || item['dc:date'] || item.updated || new Date().toISOString()
+      ).trim();
+      const excerpt = stripHtmlToText(
+        String(item.description || item['content:encoded'] || item.summary || '')
+      );
+      if (title && link && isSafeHttpUrl(link)) {
+        items.push({ title, link, pubDate, excerpt });
+      }
+    }
+  }
+
+  // Atom (<feed><entry>)
+  const atomFeed = parsed.feed as { entry?: unknown } | undefined;
+  const rawAtomEntries = atomFeed?.entry;
+  if (rawAtomEntries) {
+    const list = Array.isArray(rawAtomEntries) ? rawAtomEntries : [rawAtomEntries];
+    for (const entry of list.slice(0, 20)) {
+      const item = entry as Record<string, unknown>;
+      const titleRaw =
+        typeof item.title === 'object' && item.title !== null
+          ? (item.title as Record<string, unknown>)['#text']
+          : item.title;
+      const title = sanitizeUntrustedText(String(titleRaw || ''), 280);
+      let link = '';
+      if (typeof item.link === 'string') {
+        link = item.link;
+      } else if (Array.isArray(item.link)) {
+        const alt = item.link.find((l) => (l as Record<string, string>)['@_href']) as
+          | Record<string, string>
+          | undefined;
+        link = alt?.['@_href'] || '';
+      } else if (item.link && typeof item.link === 'object') {
+        link = (item.link as Record<string, string>)['@_href'] || '';
+      }
+      const pubDate = String(item.published || item.updated || new Date().toISOString()).trim();
+      const excerpt = stripHtmlToText(String(item.summary || item.content || ''));
+      if (title && link && isSafeHttpUrl(link)) {
+        items.push({ title, link, pubDate, excerpt });
+      }
+    }
+  }
+
+  return items;
+}
+
+class HttpStatusError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+async function fetchWithRetry(
+  url: string,
+  headers: Record<string, string>,
+  maxRetries = 2
+): Promise<{ response: Response; retryCount: number }> {
+  let lastErr: Error | null = null;
+  let retries = 0;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(11000),
+        headers,
+      });
+
+      if (res.ok) {
+        return { response: res, retryCount: retries };
+      }
+
+      // Do not retry auth/bot blocks or 404s
+      if ([401, 403, 404, 406, 410].includes(res.status)) {
+        throw new HttpStatusError(res.status, `HTTP ${res.status} (${res.statusText})`);
+      }
+
+      lastErr = new HttpStatusError(res.status, `HTTP ${res.status}`);
+    } catch (err) {
+      if (err instanceof HttpStatusError && [401, 403, 404, 406, 410].includes(err.status)) {
+        throw err;
+      }
+      lastErr = err instanceof Error ? err : new Error('Network error');
+    }
+
+    if (attempt < maxRetries) {
+      retries += 1;
+      await new Promise((r) => setTimeout(r, 800 * Math.pow(2, attempt)));
+    }
+  }
+
+  throw lastErr || new Error('Request failed after retries');
+}
+
+async function syncWorldBankEthiopia(): Promise<{
+  fetched: number;
+  inserted: number;
+  duplicates: number;
+}> {
+  const indicatorsToSync = [
+    {
+      wbCode: 'NY.GDP.MKTP.KD.ZG',
+      kakuCode: 'WB_GDP_GROWTH',
+      label: 'Real GDP Growth (Annual %)',
+      unit: 'Annual % change',
+      category: 'macro',
+      sourceUrl: 'https://data.worldbank.org/indicator/NY.GDP.MKTP.KD.ZG?locations=ET',
+      format: (v: number) => `${v.toFixed(1)}%`,
+    },
+    {
+      wbCode: 'NY.GDP.MKTP.CD',
+      kakuCode: 'WB_GDP_CURRENT_USD',
+      label: 'Gross Domestic Product (Current USD)',
+      unit: 'USD Billions',
+      category: 'macro',
+      sourceUrl: 'https://data.worldbank.org/indicator/NY.GDP.MKTP.CD?locations=ET',
+      format: (v: number) => `$${(v / 1e9).toFixed(1)}B`,
+    },
+    {
+      wbCode: 'SP.POP.TOTL',
+      kakuCode: 'WB_POPULATION',
+      label: 'Population',
+      unit: 'Millions of residents',
+      category: 'macro',
+      sourceUrl: 'https://data.worldbank.org/indicator/SP.POP.TOTL?locations=ET',
+      format: (v: number) => `${(v / 1e6).toFixed(1)}M`,
+    },
+    {
+      wbCode: 'NE.EXP.GNFS.ZS',
+      kakuCode: 'WB_EXPORTS_GDP',
+      label: 'Exports of Goods & Services (% of GDP)',
+      unit: '% of GDP',
+      category: 'trade',
+      sourceUrl: 'https://data.worldbank.org/indicator/NE.EXP.GNFS.ZS?locations=ET',
+      format: (v: number) => `${v.toFixed(1)}%`,
+    },
+    {
+      wbCode: 'NE.IMP.GNFS.ZS',
+      kakuCode: 'WB_IMPORTS_GDP',
+      label: 'Imports of Goods & Services (% of GDP)',
+      unit: '% of GDP',
+      category: 'trade',
+      sourceUrl: 'https://data.worldbank.org/indicator/NE.IMP.GNFS.ZS?locations=ET',
+      format: (v: number) => `${v.toFixed(1)}%`,
+    },
+    {
+      wbCode: 'NY.GDP.PCAP.CD',
+      kakuCode: 'WB_GDP_PER_CAPITA',
+      label: 'GDP Per Capita (Current USD)',
+      unit: 'USD per person',
+      category: 'macro',
+      sourceUrl: 'https://data.worldbank.org/indicator/NY.GDP.PCAP.CD?locations=ET',
+      format: (v: number) => `$${Math.round(v).toLocaleString('en-US')}`,
+    },
+    {
+      wbCode: 'NV.AGR.TOTL.ZS',
+      kakuCode: 'WB_AGRICULTURE_GDP',
+      label: 'Agriculture, Forestry & Fishing (% of GDP)',
+      unit: '% of GDP',
+      category: 'agriculture',
+      sourceUrl: 'https://data.worldbank.org/indicator/NV.AGR.TOTL.ZS?locations=ET',
+      format: (v: number) => `${v.toFixed(1)}%`,
+    },
+    {
+      wbCode: 'NV.IND.TOTL.ZS',
+      kakuCode: 'WB_INDUSTRY_GDP',
+      label: 'Industry & Construction (% of GDP)',
+      unit: '% of GDP',
+      category: 'industry',
+      sourceUrl: 'https://data.worldbank.org/indicator/NV.IND.TOTL.ZS?locations=ET',
+      format: (v: number) => `${v.toFixed(1)}%`,
+    },
+    {
+      wbCode: 'NV.SRV.TOTL.ZS',
+      kakuCode: 'WB_SERVICES_GDP',
+      label: 'Services Sector (% of GDP)',
+      unit: '% of GDP',
+      category: 'services',
+      sourceUrl: 'https://data.worldbank.org/indicator/NV.SRV.TOTL.ZS?locations=ET',
+      format: (v: number) => `${v.toFixed(1)}%`,
+    },
+  ];
+
+  let fetched = 0;
+  let updated = 0;
+
+  for (const ind of indicatorsToSync) {
+    const url = `https://api.worldbank.org/v2/country/ETH/indicator/${ind.wbCode}?format=json&per_page=8`;
+    const { response } = await fetchWithRetry(url, {
+      'User-Agent': 'KAKU-Ethiopia-Intelligence/1.0',
+      Accept: 'application/json',
+    });
+
+    const json = (await response.json()) as [
+      { lastupdated?: string }?,
+      Array<{ value: number | null; date: string; countryiso3code?: string }>?,
+    ];
+    const lastUpdated = Array.isArray(json) && json[0]?.lastupdated ? json[0].lastupdated : 'unknown';
+    const rows = Array.isArray(json) && Array.isArray(json[1]) ? json[1] : [];
+    const latest = rows.find((r) => typeof r.value === 'number');
+    if (latest && typeof latest.value === 'number') {
+      fetched += 1;
+      const note = `Historical/latest estimate from World Bank Open Data API (${ind.wbCode}, country=${latest.countryiso3code || 'ETH'}, year=${latest.date}, API release=${lastUpdated}).`;
+      await db
+        .insert(economicIndicators)
+        .values({
+          code: ind.kakuCode,
+          label: ind.label,
+          value: ind.format(latest.value),
+          unit: ind.unit,
+          reportingPeriod: `${latest.date} Annual`,
+          sourceName: 'World Bank Open Data API',
+          sourceUrl: ind.sourceUrl,
+          updatedDate: new Date().toISOString().slice(0, 10),
+          verificationStatus: 'VERIFIED',
+          dataOrigin: 'live_api',
+          category: ind.category,
+          notes: note,
+        })
+        .onConflictDoUpdate({
+          target: economicIndicators.code,
+          set: {
+            value: ind.format(latest.value),
+            reportingPeriod: `${latest.date} Annual`,
+            sourceName: 'World Bank Open Data API',
+            sourceUrl: ind.sourceUrl,
+            updatedDate: new Date().toISOString().slice(0, 10),
+            verificationStatus: 'VERIFIED',
+            dataOrigin: 'live_api',
+            notes: note,
+          },
+        });
+      updated += 1;
+    }
+  }
+
+  return { fetched, inserted: updated, duplicates: 0 };
+}
+
+async function syncImfDataMapperEthiopia(): Promise<{
+  fetched: number;
+  inserted: number;
+  duplicates: number;
+}> {
+  const series = [
+    {
+      imfCode: 'NGDP_RPCH',
+      kakuCode: 'IMF_GDP_GROWTH_OUTLOOK',
+      label: 'IMF Real GDP Growth Projection',
+      unit: 'Annual % change (Forecast)',
+      category: 'macro',
+    },
+    {
+      imfCode: 'PCPIPCH',
+      kakuCode: 'IMF_CPI_INFLATION',
+      label: 'IMF Consumer Price Inflation Projection (CPI)',
+      unit: 'Annual average % (Forecast)',
+      category: 'monetary',
+    },
+  ];
+
+  let fetched = 0;
+  let updated = 0;
+
+  for (const s of series) {
+    const url = `https://www.imf.org/external/datamapper/api/v1/${s.imfCode}/ETH`;
+    const { response } = await fetchWithRetry(url, {
+      'User-Agent': 'KAKU-Ethiopia-Intelligence/1.0',
+      Accept: 'application/json',
+    });
+
+    const json = (await response.json()) as {
+      values?: Record<string, { ETH?: Record<string, number> }>;
+    };
+    const ethSeries = json.values?.[s.imfCode]?.ETH;
+    if (!ethSeries) continue;
+
+    const currentYear = new Date().getFullYear();
+    const years = Object.keys(ethSeries)
+      .map(Number)
+      .filter((y) => !Number.isNaN(y) && y <= currentYear)
+      .sort((a, b) => b - a);
+
+    const latestYear = years[0];
+    if (latestYear && typeof ethSeries[String(latestYear)] === 'number') {
+      fetched += 1;
+      const val = ethSeries[String(latestYear)];
+      const prevYear = ethSeries[String(latestYear - 1)];
+      const prevNote = typeof prevYear === 'number' ? `; prior year (${latestYear - 1}): ${prevYear.toFixed(1)}%` : '';
+      const note = `Official IMF World Economic Outlook forecast/projection series (${s.imfCode}, country=ETH, ${latestYear}=${val.toFixed(1)}%${prevNote}). Not a national statistical agency actual.`;
+      await db
+        .insert(economicIndicators)
+        .values({
+          code: s.kakuCode,
+          label: s.label,
+          value: `${val.toFixed(1)}%`,
+          unit: s.unit,
+          reportingPeriod: `${latestYear} WEO Forecast`,
+          sourceName: 'IMF DataMapper API',
+          sourceUrl: `https://www.imf.org/external/datamapper/${s.imfCode}/ETH`,
+          updatedDate: new Date().toISOString().slice(0, 10),
+          verificationStatus: 'PUBLISHED',
+          dataOrigin: 'live_api',
+          category: s.category,
+          notes: note,
+        })
+        .onConflictDoUpdate({
+          target: economicIndicators.code,
+          set: {
+            label: s.label,
+            value: `${val.toFixed(1)}%`,
+            unit: s.unit,
+            reportingPeriod: `${latestYear} WEO Forecast`,
+            sourceName: 'IMF DataMapper API',
+            sourceUrl: `https://www.imf.org/external/datamapper/${s.imfCode}/ETH`,
+            updatedDate: new Date().toISOString().slice(0, 10),
+            verificationStatus: 'PUBLISHED',
+            dataOrigin: 'live_api',
+            notes: note,
+          },
+        });
+      updated += 1;
+    }
+  }
+
+  return { fetched, inserted: updated, duplicates: 0 };
+}
+
+async function syncCrossrefResearch(source: typeof sources.$inferSelect, jobId: number) {
+  const { response, retryCount } = await fetchWithRetry(source.feedUrl, {
+    'User-Agent': 'KAKU-Ethiopia-Intelligence/1.0 (mailto:research@kaku-ethiopia.org)',
+    Accept: 'application/json',
+  });
+  const json = (await response.json()) as {
+    message?: {
+      items?: Array<{
+        title?: string[];
+        URL?: string;
+        DOI?: string;
+        publisher?: string;
+        'container-title'?: string[];
+        created?: { 'date-parts'?: number[][] };
+      }>;
+    };
+  };
+
+  const items = json.message?.items || [];
+  let inserted = 0;
+  let duplicates = 0;
+
+  for (const work of items.slice(0, 6)) {
+    const title = sanitizeUntrustedText(work.title?.[0] || '', 260);
+    const link = work.URL || (work.DOI ? `https://doi.org/${work.DOI}` : '');
+    if (!title || !link || !isSafeHttpUrl(link)) continue;
+
+    const hash = sha256(`${title}|${link}`);
+    const existing = await db
+      .select({ id: knowledgeRecords.id })
+      .from(knowledgeRecords)
+      .where(eq(knowledgeRecords.contentHash, hash))
+      .limit(1);
+
+    if (existing.length > 0) {
+      duplicates += 1;
+      continue;
+    }
+
+    const dp = work.created?.['date-parts']?.[0];
+    const pubDate = dp && dp.length >= 3
+      ? `${dp[0]}-${String(dp[1]).padStart(2, '0')}-${String(dp[2]).padStart(2, '0')}`
+      : new Date().toISOString().slice(0, 10);
+
+    const journal = sanitizeUntrustedText(work['container-title']?.[0] || work.publisher || 'Crossref', 140);
+    const looksEthiopiaPaper =
+      /ethiopia|addis ababa|oromia|amhara|tigray|gondar|sidama|hawassa|abay|gerd|lalibela/i.test(
+        title
+      );
+    if (!looksEthiopiaPaper) continue;
+
+    const classified = await aiProvider.classifyCollectedItem(
+      title,
+      `Peer-reviewed research article published in ${journal}.`,
+      journal
+    );
+    if (!classified.isEthiopiaRelevant && !looksEthiopiaPaper) continue;
+
+    const classification = deriveEvidenceClassification({
+      recordType: 'analysis',
+      sourceCategory: source.category,
+      verificationStatus: 'PUBLISHED',
+    });
+    const implStatus = deriveImplementationStatus({
+      recordType: 'analysis',
+      verificationStatus: 'PUBLISHED',
+      title,
+      summary: classified.evidenceSummary || journal,
+    });
+
+    const [createdRec] = await db
+      .insert(knowledgeRecords)
+      .values({
+        slug: `${slugify(title) || 'research'}-${hash.slice(0, 8)}`,
+        title,
+        summary: classified.evidenceSummary || `Peer-reviewed research publication indexed via ${journal}.`,
+        content: `${classified.evidenceSummary}\n\nIndexed via Crossref scholarly metadata (${journal}). Original publication DOI link: ${link}`,
+        domain: classified.domain === 'news' ? 'education' : classified.domain,
+        recordType: 'analysis',
+        verificationStatus: 'PUBLISHED',
+        reviewStatus: 'published',
+        dataOrigin: 'live_collected',
+        isSeedData: false,
+        language: 'en',
+        region: classified.entities.locations[0] || 'National',
+        geographicCoverage: classified.entities.locations[0] ? 'regional' : 'national',
+        issuingInstitution: journal,
+        evidenceClassification: classification,
+        implementationStatus: implStatus,
+        sourceReliabilityScore: source.reliabilityScore,
+        sourceId: source.id,
+        sourceName: journal,
+        sourceUrl: link,
+        contentHash: hash,
+        publishedAt: pubDate,
+        eventDate: pubDate,
+        versionNumber: 1,
+        entities: classified.entities,
+        metadata: { collectedByJobId: jobId, doi: work.DOI },
+      })
+      .onConflictDoNothing({ target: knowledgeRecords.slug })
+      .returning({ id: knowledgeRecords.id, title: knowledgeRecords.title, summary: knowledgeRecords.summary, content: knowledgeRecords.content, domain: knowledgeRecords.domain, region: knowledgeRecords.region, sourceId: knowledgeRecords.sourceId, verificationStatus: knowledgeRecords.verificationStatus, evidenceClassification: knowledgeRecords.evidenceClassification, implementationStatus: knowledgeRecords.implementationStatus, publishedAt: knowledgeRecords.publishedAt, eventDate: knowledgeRecords.eventDate, sourceUrl: knowledgeRecords.sourceUrl });
+    if (createdRec) {
+      await db.insert(knowledgeRecordVersions).values({
+        knowledgeRecordId: createdRec.id,
+        versionNumber: 1,
+        title: createdRec.title,
+        summary: createdRec.summary,
+        content: createdRec.content,
+        verificationStatus: createdRec.verificationStatus,
+        evidenceClassification: createdRec.evidenceClassification,
+        implementationStatus: createdRec.implementationStatus,
+        publishedAt: createdRec.publishedAt,
+        eventDate: createdRec.eventDate,
+        changeType: 'initial_capture',
+        changeReason: 'Initial live scholarly capture via Crossref.',
+        changedBy: 'kaku_collector',
+        sourceUrl: createdRec.sourceUrl,
+      }).catch(() => {});
+      await linkRecordToEntities(createdRec).catch(() => 0);
+      inserted += 1;
+    }
+  }
+
+  return { fetched: items.length, inserted, duplicates, retryCount };
+}
+
+async function syncPublicHtmlHeadlines(
+  source: typeof sources.$inferSelect,
+  jobId: number
+): Promise<{ fetched: number; inserted: number; duplicates: number; retryCount: number }> {
+  const { response, retryCount } = await fetchWithRetry(source.feedUrl, {
+    'User-Agent': 'KAKU-Ethiopia-Intelligence/1.0',
+    Accept: 'text/html, */*',
+  });
+  const html = await response.text();
+  const $ = cheerio.load(html);
+
+  const candidates: Array<{ title: string; link: string }> = [];
+  const seenLinks = new Set<string>();
+
+  $('a[href]').each((_i, el) => {
+    const href = ($(el).attr('href') || '').trim();
+    const rawText = sanitizeUntrustedText($(el).text(), 220);
+    if (!href || rawText.length < 24) return;
+
+    let absUrl = '';
+    try {
+      absUrl = new URL(href, source.feedUrl).toString();
+    } catch {
+      return;
+    }
+
+    if (!isSafeHttpUrl(absUrl) || seenLinks.has(absUrl)) return;
+
+    const isEnaArticle = source.domain === 'www.ena.et' && absUrl.includes('/web/eng/w/');
+    const isUndpArticle =
+      source.domain === 'www.undp.org' &&
+      absUrl.includes('/ethiopia/') &&
+      (absUrl.includes('/news') || absUrl.includes('/press-releases') || absUrl.includes('/publications') || absUrl.includes('/stories'));
+
+    if (isEnaArticle || isUndpArticle) {
+      seenLinks.add(absUrl);
+      candidates.push({ title: rawText, link: absUrl });
+    }
+  });
+
+  let inserted = 0;
+  let duplicates = 0;
+
+  for (const item of candidates.slice(0, 6)) {
+    const hash = sha256(`${item.title}|${item.link}`);
+    const existing = await db
+      .select({ id: knowledgeRecords.id })
+      .from(knowledgeRecords)
+      .where(eq(knowledgeRecords.contentHash, hash))
+      .limit(1);
+
+    if (existing.length > 0) {
+      duplicates += 1;
+      continue;
+    }
+
+    const classified = await aiProvider.classifyCollectedItem(item.title, item.title, source.publisher);
+    const recType = source.category === 'official_ethiopian' ? 'official_announcement' : 'news';
+    const verStatus = source.reliabilityTier === 'official' ? 'PUBLISHED' : 'PENDING';
+    const pubDate = new Date().toISOString().slice(0, 10);
+    const classification = deriveEvidenceClassification({
+      recordType: recType,
+      sourceCategory: source.category,
+      verificationStatus: verStatus,
+    });
+    const implStatus = deriveImplementationStatus({
+      recordType: recType,
+      verificationStatus: verStatus,
+      title: item.title,
+      summary: classified.evidenceSummary || item.title,
+    });
+
+    const [createdRec] = await db
+      .insert(knowledgeRecords)
+      .values({
+        slug: `${slugify(item.title) || 'ethiopia-brief'}-${hash.slice(0, 8)}`,
+        title: item.title,
+        summary: classified.evidenceSummary || item.title,
+        content: `${classified.evidenceSummary}\n\nCollected public headline reference from ${source.publisher}. Full article remains at: ${item.link}`,
+        domain: classified.domain,
+        recordType: recType,
+        verificationStatus: verStatus,
+        reviewStatus: 'published',
+        dataOrigin: 'live_collected',
+        isSeedData: false,
+        language: source.language || 'en',
+        region: classified.entities.locations[0] || 'National',
+        geographicCoverage: classified.entities.locations[0] ? 'regional' : 'national',
+        issuingInstitution: source.publisher,
+        evidenceClassification: classification,
+        implementationStatus: implStatus,
+        sourceReliabilityScore: source.reliabilityScore,
+        sourceId: source.id,
+        sourceName: source.publisher,
+        sourceUrl: item.link,
+        contentHash: hash,
+        publishedAt: pubDate,
+        eventDate: pubDate,
+        versionNumber: 1,
+        entities: classified.entities,
+        metadata: { collectedByJobId: jobId, collectionMethod: 'html_headlines', sourceCategory: source.category },
+      })
+      .onConflictDoNothing({ target: knowledgeRecords.slug })
+      .returning({ id: knowledgeRecords.id, title: knowledgeRecords.title, summary: knowledgeRecords.summary, content: knowledgeRecords.content, domain: knowledgeRecords.domain, region: knowledgeRecords.region, sourceId: knowledgeRecords.sourceId, verificationStatus: knowledgeRecords.verificationStatus, evidenceClassification: knowledgeRecords.evidenceClassification, implementationStatus: knowledgeRecords.implementationStatus, publishedAt: knowledgeRecords.publishedAt, eventDate: knowledgeRecords.eventDate, sourceUrl: knowledgeRecords.sourceUrl });
+    if (createdRec) {
+      await db.insert(knowledgeRecordVersions).values({
+        knowledgeRecordId: createdRec.id,
+        versionNumber: 1,
+        title: createdRec.title,
+        summary: createdRec.summary,
+        content: createdRec.content,
+        verificationStatus: createdRec.verificationStatus,
+        evidenceClassification: createdRec.evidenceClassification,
+        implementationStatus: createdRec.implementationStatus,
+        publishedAt: createdRec.publishedAt,
+        eventDate: createdRec.eventDate,
+        changeType: 'initial_capture',
+        changeReason: 'Initial live public headline capture.',
+        changedBy: 'kaku_collector',
+        sourceUrl: createdRec.sourceUrl,
+      }).catch(() => {});
+      await linkRecordToEntities(createdRec).catch(() => 0);
+      inserted += 1;
+    }
+  }
+
+  return { fetched: candidates.length, inserted, duplicates, retryCount };
+}
+
+const runningSourceIds = new Set<number>();
+
+export async function runSourceCollection(
+  sourceId: number,
+  jobType: 'scheduled_sync' | 'manual_sync' | 'cron_sync' = 'manual_sync'
+) {
+  if (runningSourceIds.has(sourceId)) {
+    throw new Error(`Collection already in progress for source ${sourceId}.`);
+  }
+  runningSourceIds.add(sourceId);
+
+  try {
+    const [source] = await db.select().from(sources).where(eq(sources.id, sourceId)).limit(1);
+    if (!source) {
+      throw new Error(`Source ${sourceId} not found.`);
+    }
+
+    if (!isSafeHttpUrl(source.feedUrl)) {
+      throw new Error('Blocked unsafe source URL.');
+    }
+
+    const [job] = await db
+      .insert(ingestionJobs)
+      .values({
+        sourceId: source.id,
+        jobType,
+        status: 'running',
+        retryCount: 0,
+        itemsFetched: 0,
+        itemsInserted: 0,
+        duplicatesSkipped: 0,
+      })
+      .returning();
+
+    const nextRunAt = new Date(Date.now() + source.collectionFrequencyMinutes * 60 * 1000);
+
+  try {
+    let fetched = 0;
+    let inserted = 0;
+    let duplicates = 0;
+    let retryCount = 0;
+
+    if (source.domain === 'api.worldbank.org') {
+      const stats = await syncWorldBankEthiopia();
+      fetched = stats.fetched;
+      inserted = stats.inserted;
+      duplicates = stats.duplicates;
+    } else if (source.domain === 'www.imf.org') {
+      const stats = await syncImfDataMapperEthiopia();
+      fetched = stats.fetched;
+      inserted = stats.inserted;
+      duplicates = stats.duplicates;
+    } else if (source.domain === 'api.crossref.org') {
+      const stats = await syncCrossrefResearch(source, job.id);
+      fetched = stats.fetched;
+      inserted = stats.inserted;
+      duplicates = stats.duplicates;
+      retryCount = stats.retryCount;
+    } else if (source.sourceType === 'web_public') {
+      const stats = await syncPublicHtmlHeadlines(source, job.id);
+      fetched = stats.fetched;
+      inserted = stats.inserted;
+      duplicates = stats.duplicates;
+      retryCount = stats.retryCount;
+    } else if (source.sourceType === 'rss') {
+      const { response, retryCount: rc } = await fetchWithRetry(source.feedUrl, {
+        'User-Agent': 'KAKU-Ethiopia-Intelligence/1.0 (+research)',
+        Accept: 'application/rss+xml, application/xml, text/xml, */*',
+      });
+      retryCount = rc;
+      const xml = await response.text();
+      const feedItems = extractRssItems(xml);
+      fetched = feedItems.length;
+
+      for (const item of feedItems.slice(0, 12)) {
+        const isEthiopianPublisher =
+          source.country.toLowerCase() === 'ethiopia' || source.domain === 'allafrica.com';
+        const looksEthiopian =
+          isEthiopianPublisher ||
+          /ethiopia|addis ababa|oromia|amhara|tigray|sidama|birr|gerd|ethiopian/i.test(
+            `${item.title} ${item.excerpt}`
+          );
+
+        if (!looksEthiopian) continue;
+
+        const contentHash = sha256(`${item.title}|${item.link}`);
+        const existing = await db
+          .select({ id: knowledgeRecords.id })
+          .from(knowledgeRecords)
+          .where(eq(knowledgeRecords.contentHash, contentHash))
+          .limit(1);
+
+        if (existing.length > 0) {
+          duplicates += 1;
+          continue;
+        }
+
+        const classified = await aiProvider.classifyCollectedItem(
+          item.title,
+          item.excerpt,
+          source.publisher
+        );
+        if (!classified.isEthiopiaRelevant && !isEthiopianPublisher) continue;
+
+        const parsedDate = (() => {
+          const d = new Date(item.pubDate);
+          return Number.isNaN(d.getTime())
+            ? new Date().toISOString().slice(0, 10)
+            : d.toISOString().slice(0, 10);
+        })();
+
+        const rssRecType =
+          source.category === 'official_ethiopian'
+            ? 'official_announcement'
+            : classified.recordType;
+        const rssClassification = deriveEvidenceClassification({
+          recordType: rssRecType,
+          sourceCategory: source.category,
+          verificationStatus: 'PUBLISHED',
+        });
+        const rssImplStatus = deriveImplementationStatus({
+          recordType: rssRecType,
+          verificationStatus: 'PUBLISHED',
+          title: item.title,
+          summary: classified.evidenceSummary || item.excerpt || item.title,
+        });
+
+        const [createdRec] = await db
+          .insert(knowledgeRecords)
+          .values({
+            slug: `${slugify(item.title) || 'ethiopia-update'}-${contentHash.slice(0, 8)}`,
+            title: item.title,
+            summary: classified.evidenceSummary || item.excerpt || item.title,
+            content: `${classified.evidenceSummary || item.excerpt}\n\nPermitted source attribution: ${source.publisher}. Full article remains on original domain: ${item.link}`,
+            domain: classified.domain,
+            recordType: rssRecType,
+            verificationStatus: 'PUBLISHED',
+            reviewStatus: 'published',
+            dataOrigin: 'live_collected',
+            isSeedData: false,
+            language: source.language || 'en',
+            region: classified.entities.locations[0] || 'National',
+            geographicCoverage: classified.entities.locations[0] ? 'regional' : 'national',
+            issuingInstitution: source.publisher,
+            evidenceClassification: rssClassification,
+            implementationStatus: rssImplStatus,
+            sourceReliabilityScore: source.reliabilityScore,
+            sourceId: source.id,
+            sourceName: source.publisher,
+            sourceUrl: item.link,
+            contentHash,
+            publishedAt: parsedDate,
+            eventDate: parsedDate,
+            versionNumber: 1,
+            entities: classified.entities,
+            metadata: {
+              collectedByJobId: job.id,
+              sourceCategory: source.category,
+            },
+          })
+          .onConflictDoNothing({ target: knowledgeRecords.slug })
+          .returning({ id: knowledgeRecords.id, title: knowledgeRecords.title, summary: knowledgeRecords.summary, content: knowledgeRecords.content, domain: knowledgeRecords.domain, region: knowledgeRecords.region, sourceId: knowledgeRecords.sourceId, verificationStatus: knowledgeRecords.verificationStatus, evidenceClassification: knowledgeRecords.evidenceClassification, implementationStatus: knowledgeRecords.implementationStatus, publishedAt: knowledgeRecords.publishedAt, eventDate: knowledgeRecords.eventDate, sourceUrl: knowledgeRecords.sourceUrl });
+        if (createdRec) {
+          await db.insert(knowledgeRecordVersions).values({
+            knowledgeRecordId: createdRec.id,
+            versionNumber: 1,
+            title: createdRec.title,
+            summary: createdRec.summary,
+            content: createdRec.content,
+            verificationStatus: createdRec.verificationStatus,
+            evidenceClassification: createdRec.evidenceClassification,
+            implementationStatus: createdRec.implementationStatus,
+            publishedAt: createdRec.publishedAt,
+            eventDate: createdRec.eventDate,
+            changeType: 'initial_capture',
+            changeReason: 'Initial live RSS collection capture.',
+            changedBy: 'kaku_collector',
+            sourceUrl: createdRec.sourceUrl,
+          }).catch(() => {});
+          await linkRecordToEntities(createdRec).catch(() => 0);
+          inserted += 1;
+        }
+      }
+    } else {
+      const { response, retryCount: rc } = await fetchWithRetry(source.feedUrl, {
+        'User-Agent': 'KAKU-Ethiopia-Intelligence/1.0',
+      });
+      retryCount = rc;
+      fetched = 1;
+      await response.text();
+    }
+
+    await db
+      .update(sources)
+      .set({
+        healthStatus: 'active_collecting',
+        consecutiveFailures: 0,
+        totalRecordsCollected: source.totalRecordsCollected + inserted,
+        lastSuccessfulCollection: new Date(),
+        nextRunAt,
+        lastError: null,
+      })
+      .where(eq(sources.id, source.id));
+
+    const [completedJob] = await db
+      .update(ingestionJobs)
+      .set({
+        status: 'completed',
+        retryCount,
+        itemsFetched: fetched,
+        itemsInserted: inserted,
+        duplicatesSkipped: duplicates,
+        completedAt: new Date(),
+        details: { domain: source.domain, nextRunAt: nextRunAt.toISOString() },
+      })
+      .where(eq(ingestionJobs.id, job.id))
+      .returning();
+
+    return completedJob;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown collection error';
+    const isPermissionOrBotBlock =
+      error instanceof HttpStatusError && [401, 403, 406, 410].includes(error.status);
+
+    const healthStatus = isPermissionOrBotBlock
+      ? 'awaiting_credentials'
+      : 'temporarily_failing';
+
+    await db
+      .update(sources)
+      .set({
+        healthStatus,
+        consecutiveFailures: source.consecutiveFailures + 1,
+        lastFailureAt: new Date(),
+        nextRunAt,
+        lastError: message.slice(0, 500),
+      })
+      .where(eq(sources.id, source.id));
+
+    const [failedJob] = await db
+      .update(ingestionJobs)
+      .set({
+        status: 'failed',
+        errorMessage: message.slice(0, 1000),
+        completedAt: new Date(),
+      })
+      .where(eq(ingestionJobs.id, job.id))
+      .returning();
+
+    return failedJob;
+  }
+  } finally {
+    runningSourceIds.delete(sourceId);
+  }
+}
+
+export async function runDueSources(
+  jobType: 'scheduled_sync' | 'manual_sync' | 'cron_sync' = 'scheduled_sync'
+) {
+  const now = new Date();
+  const dueSources = await db
+    .select()
+    .from(sources)
+    .where(
+      and(
+        eq(sources.isActive, true),
+        or(isNull(sources.nextRunAt), lte(sources.nextRunAt, now))
+      )
+    );
+
+  const jobs = [];
+  for (const src of dueSources) {
+    const job = await runSourceCollection(src.id, jobType);
+    jobs.push(job);
+  }
+  return jobs;
+}
+
+let schedulerTimer: NodeJS.Timeout | null = null;
+let schedulerRunning = false;
+
+export function startAutonomousScheduler(): void {
+  if (schedulerTimer) return;
+
+  const tick = async () => {
+    if (schedulerRunning) return;
+    schedulerRunning = true;
+    try {
+      // Mark any stale 'running' jobs older than 15 minutes as failed after unexpected restart
+      await db
+        .update(ingestionJobs)
+        .set({
+          status: 'failed',
+          errorMessage: 'Job interrupted by server restart or timeout.',
+          completedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(ingestionJobs.status, 'running'),
+            lte(ingestionJobs.startedAt, new Date(Date.now() - 15 * 60 * 1000))
+          )
+        );
+      await runDueSources('scheduled_sync');
+    } catch (error) {
+      console.error('Autonomous scheduler cycle error:', error);
+    } finally {
+      schedulerRunning = false;
+    }
+  };
+
+  // Run initial check 8 seconds after startup so due jobs execute across restarts, then every 5 minutes
+  setTimeout(tick, 8000).unref();
+  schedulerTimer = setInterval(tick, 5 * 60 * 1000);
+  schedulerTimer.unref();
+}
+
+export async function getSystemStatsSummary() {
+  const result = await db.execute(sql`
+    SELECT
+      COUNT(*)::int AS total_records,
+      COUNT(*) FILTER (WHERE data_origin = 'live_collected')::int AS live_records,
+      COUNT(*) FILTER (WHERE is_seed_data = true)::int AS seed_records,
+      COUNT(*) FILTER (WHERE verification_status = 'VERIFIED')::int AS verified_records,
+      COUNT(*) FILTER (WHERE verification_status = 'DISPUTED')::int AS disputed_records
+    FROM knowledge_records
+  `);
+
+  return result.rows[0] || {};
+}

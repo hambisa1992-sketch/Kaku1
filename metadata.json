@@ -1,0 +1,6 @@
+{
+  "name": "KAKU Ethiopia",
+  "description": "Independent AI-powered Ethiopian intelligence, discovery, national development tracking, and commercial research platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

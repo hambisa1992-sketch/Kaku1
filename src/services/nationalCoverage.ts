@@ -1,0 +1,224 @@
+import { eq } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import {
+  businessDirectory,
+  cityProfiles,
+  domainProfiles,
+  entities,
+  ethiopiaRegions,
+  knowledgeRecords,
+  nationalAssets,
+  nationalProjects,
+} from '../db/schema.ts';
+import { DOMAIN_DEFINITIONS } from './domainIntelligence.ts';
+
+export type CoverageConfidence = 'high' | 'moderate' | 'partial' | 'sparse';
+
+const EXTENDED_SECTOR_LIST = [
+  ...DOMAIN_DEFINITIONS.map((d) => ({ id: d.id, label: d.label })),
+  { id: 'energy_generation', label: 'Energy & Power Grid' },
+  { id: 'water_resources', label: 'Water & River Basins' },
+  { id: 'digital_tech', label: 'Telecom & Digital Infrastructure' },
+  { id: 'manufacturing', label: 'Industrial Parks & Manufacturing' },
+  { id: 'trade_logistics', label: 'Logistics, Dry Ports & Customs' },
+];
+
+function computeConfidence(totalEvidence: number, verifiedCount: number, disputedCount: number): CoverageConfidence {
+  if (totalEvidence >= 12 && verifiedCount >= 3 && disputedCount === 0) return 'high';
+  if (totalEvidence >= 6 && verifiedCount >= 1) return 'moderate';
+  if (totalEvidence >= 2) return 'partial';
+  return 'sparse';
+}
+
+function isOlderThanDays(dateStr: string | null | undefined, days: number, now = new Date()): boolean {
+  if (!dateStr) return true;
+  const ms = Date.parse(dateStr);
+  if (Number.isNaN(ms)) return true;
+  return (now.getTime() - ms) / (1000 * 60 * 60 * 24) > days;
+}
+
+export async function getNationalCoverageIntelligence() {
+  const [
+    regions,
+    records,
+    profiles,
+    allEntities,
+    projects,
+    assets,
+    cities,
+    businesses,
+  ] = await Promise.all([
+    db.select().from(ethiopiaRegions),
+    db.select().from(knowledgeRecords).where(eq(knowledgeRecords.reviewStatus, 'published')),
+    db.select().from(domainProfiles),
+    db.select().from(entities),
+    db.select().from(nationalProjects),
+    db.select().from(nationalAssets),
+    db.select().from(cityProfiles),
+    db.select().from(businessDirectory),
+  ]);
+
+  const now = new Date();
+
+  const regionCoverage = regions.map((reg) => {
+    const shortName = reg.name.replace(/\s+Regional State|\s+City Administration|\s+Peoples’ Region|\s+People’s Regional State/gi, '').toLowerCase();
+    const matchesRegion = (val: string | null | undefined) => {
+      if (!val) return false;
+      const lower = val.toLowerCase();
+      return lower.includes(shortName) || lower.includes(reg.capital.toLowerCase().split('/')[0].trim());
+    };
+
+    const regRecords = records.filter((r) => matchesRegion(r.region));
+    const regProfiles = profiles.filter((p) => matchesRegion(p.region));
+    const regProjects = projects.filter((p) => matchesRegion(p.region));
+    const regAssets = assets.filter((a) => matchesRegion(a.region));
+    const regCities = cities.filter((c) => matchesRegion(c.regionName));
+    const regBusinesses = businesses.filter((b) => matchesRegion(b.region));
+
+    const verifiedOrCorroboratedCount =
+      regRecords.filter((r) => r.verificationStatus === 'VERIFIED' || r.verificationStatus === 'CORROBORATED').length +
+      regProjects.filter((p) => p.verificationStatus === 'VERIFIED' || p.verificationStatus === 'CORROBORATED').length;
+    const disputedCount = regRecords.filter((r) => r.verificationStatus === 'DISPUTED').length;
+    const outdatedCount = regRecords.filter(
+      (r) => r.verificationStatus === 'OUTDATED' || isOlderThanDays(r.publishedAt, 365, now)
+    ).length;
+
+    const allDates = [
+      ...regRecords.map((r) => r.publishedAt),
+      ...regProjects.map((p) => p.lastVerifiedAt),
+      ...regAssets.map((a) => a.lastVerifiedAt),
+      reg.lastVerifiedAt,
+    ]
+      .filter(Boolean)
+      .sort()
+      .reverse();
+
+    const totalItems =
+      regRecords.length + regProfiles.length + regProjects.length + regAssets.length + regCities.length + regBusinesses.length;
+
+    const missingDataSignals: string[] = [];
+    if (regRecords.length === 0) missingDataSignals.push('No live or published knowledge records mapped directly to this region.');
+    if (regAssets.length === 0) missingDataSignals.push('No national assets registered for this region yet.');
+    if (regCities.length === 0) missingDataSignals.push('No detailed city intelligence profile structured for regional capital/hubs.');
+    if (regBusinesses.length < 2) missingDataSignals.push('Sparse verified marketplace business coverage.');
+    if (disputedCount > 0) missingDataSignals.push(`${disputedCount} disputed claim(s) require source reconciliation.`);
+    if (reg.dataGapsNote) missingDataSignals.push(reg.dataGapsNote);
+
+    return {
+      slug: reg.slug,
+      name: reg.name,
+      capital: reg.capital,
+      status: reg.status,
+      declaredCoverageStatus: reg.coverageStatus,
+      computedConfidence: computeConfidence(totalItems, verifiedOrCorroboratedCount, disputedCount),
+      counts: {
+        knowledgeRecords: regRecords.length,
+        domainProfiles: regProfiles.length,
+        nationalProjects: regProjects.length,
+        nationalAssets: regAssets.length,
+        cityProfiles: regCities.length,
+        businesses: regBusinesses.length,
+        verifiedOrCorroborated: verifiedOrCorroboratedCount,
+        disputed: disputedCount,
+        outdatedOrOlderThan1Yr: outdatedCount,
+      },
+      lastUpdatedAt: allDates[0] || reg.lastVerifiedAt,
+      missingDataSignals,
+    };
+  });
+
+  const sectorCoverage = EXTENDED_SECTOR_LIST.map((sec) => {
+    const matchDomain = (val: string | null | undefined) => {
+      if (!val) return false;
+      const lower = val.toLowerCase();
+      if (sec.id === 'energy_generation') return ['energy', 'dam', 'energy_generation'].includes(lower);
+      if (sec.id === 'water_resources') return ['water_basin', 'water_resources'].includes(lower);
+      if (sec.id === 'digital_tech') return ['tech_telecom', 'digital_tech'].includes(lower);
+      if (sec.id === 'manufacturing') return ['industrial_park', 'manufacturing'].includes(lower);
+      if (sec.id === 'trade_logistics') return ['logistics_trade', 'railway', 'airport', 'trade_logistics'].includes(lower);
+      return lower === sec.id;
+    };
+
+    const secRecords = records.filter((r) => matchDomain(r.domain));
+    const secProfiles = profiles.filter((p) => matchDomain(p.domain));
+    const secEntities = allEntities.filter((e) => matchDomain(e.primaryDomain) || e.domains.some((d) => matchDomain(d)));
+    const secAssets = assets.filter((a) => matchDomain(a.assetCategory));
+    const secProjects = projects.filter((p) => matchDomain(p.sector));
+
+    const verifiedCount = secRecords.filter(
+      (r) => r.verificationStatus === 'VERIFIED' || r.verificationStatus === 'CORROBORATED'
+    ).length;
+    const disputedCount = secRecords.filter((r) => r.verificationStatus === 'DISPUTED').length;
+    const total = secRecords.length + secProfiles.length + secEntities.length + secAssets.length + secProjects.length;
+
+    const latestDate =
+      [...secRecords.map((r) => r.publishedAt), ...secAssets.map((a) => a.lastVerifiedAt), ...secProjects.map((p) => p.lastVerifiedAt)]
+        .filter(Boolean)
+        .sort()
+        .reverse()[0] || null;
+
+    const missingSignals: string[] = [];
+    if (secRecords.length === 0) missingSignals.push('No published knowledge records directly tagged to this sector.');
+    if (secAssets.length === 0 && ['energy_generation', 'water_resources', 'manufacturing', 'trade_logistics', 'agriculture'].includes(sec.id)) {
+      missingSignals.push('Asset inventory incomplete for this sector.');
+    }
+    if (disputedCount > 0) missingSignals.push(`${disputedCount} conflicting/disputed record(s) present.`);
+
+    return {
+      sectorId: sec.id,
+      label: sec.label,
+      confidence: computeConfidence(total, verifiedCount, disputedCount),
+      counts: {
+        knowledgeRecords: secRecords.length,
+        domainProfiles: secProfiles.length,
+        entities: secEntities.length,
+        nationalProjects: secProjects.length,
+        nationalAssets: secAssets.length,
+        verifiedOrCorroborated: verifiedCount,
+        disputed: disputedCount,
+      },
+      lastUpdatedAt: latestDate,
+      missingSignals,
+    };
+  });
+
+  const federalInstitutions = allEntities
+    .filter((e) => e.entityType === 'government_institution')
+    .map((inst) => {
+      const linkedRecords = records.filter(
+        (r) =>
+          (r.issuingInstitution || '').toLowerCase().includes(inst.name.split('(')[0].trim().toLowerCase()) ||
+          r.sourceName.toLowerCase().includes(inst.name.split('(')[0].trim().toLowerCase()) ||
+          r.entities?.organizations?.some((o) => o.toLowerCase().includes(inst.name.split('(')[0].trim().toLowerCase()))
+      );
+      return {
+        slug: inst.slug,
+        name: inst.name,
+        primaryDomain: inst.primaryDomain,
+        verificationStatus: inst.verificationStatus,
+        officialUrl: inst.officialUrl,
+        linkedRecordsCount: linkedRecords.length,
+        coverageConfidence: linkedRecords.length >= 3 ? 'high' : linkedRecords.length >= 1 ? 'moderate' : 'sparse',
+      };
+    });
+
+  return {
+    generatedAt: now.toISOString(),
+    nonExistencePrinciple:
+      'Missing or sparse data in KAKU indicates uncollected, unpublished, or unverified evidence—never non-existence in Ethiopia.',
+    summary: {
+      regionsTracked: regionCoverage.length,
+      wellCoveredRegions: regionCoverage.filter((r) => r.computedConfidence === 'high' || r.computedConfidence === 'moderate').length,
+      sparseRegions: regionCoverage.filter((r) => r.computedConfidence === 'sparse').length,
+      sectorsTracked: sectorCoverage.length,
+      federalInstitutionsTracked: federalInstitutions.length,
+      totalPublishedRecords: records.length,
+      totalDisputedRecords: records.filter((r) => r.verificationStatus === 'DISPUTED').length,
+      totalAssetsTracked: assets.length,
+      totalCitiesStructured: cities.length,
+    },
+    regionCoverage,
+    sectorCoverage,
+    federalInstitutions,
+  };
+}

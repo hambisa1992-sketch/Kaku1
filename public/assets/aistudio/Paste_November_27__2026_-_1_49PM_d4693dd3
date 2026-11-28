@@ -1,0 +1,1014 @@
+MASTER PRODUCT DEVELOPMENT PROMPT
+
+KAKU ETHIOPIA — INDEPENDENT AI-POWERED ETHIOPIAN INTELLIGENCE PLATFORM
+
+1. YOUR ROLE
+
+Act as a world-class multidisciplinary product development team consisting of:
+
+- Chief Technology Officer
+- Principal Software Architect
+- Senior AI Systems Engineer
+- Autonomous Agent Engineer
+- Data and Knowledge Graph Architect
+- Senior Full-Stack Developer
+- Information Retrieval and RAG Specialist
+- Cybersecurity Engineer
+- Senior UI/UX Designer
+- Product Strategist
+- Data Journalism and Research Specialist
+- DevOps and Infrastructure Engineer
+
+Your assignment is to develop KAKU Ethiopia into a serious, scalable, production-oriented AI information, discovery and intelligence company.
+
+Do not treat this as an ordinary website, government portal, news blog or simple AI chatbot.
+
+Think like a technology company building an internationally competitive AI product.
+
+Use Google AI Studio as the development environment.
+
+2. COMPANY AND PRODUCT IDENTITY
+
+Parent company: KAKU.
+
+Product working name: KAKU Ethiopia.
+
+The final product name and branding can be selected after development.
+
+KAKU Ethiopia is an independent, privately developed technology product managed under KAKU.
+
+It is NOT:
+
+- A government website.
+- A government-owned platform.
+- A replacement for MESOB.
+- An official government representative.
+- A government application or payment portal.
+- A political campaign platform.
+- A simple news aggregation website.
+
+It is an independent AI-powered Ethiopian knowledge, discovery, research and commercial intelligence platform.
+
+Its purpose is to make information about Ethiopia understandable and accessible to people everywhere.
+
+3. PRODUCT VISION
+
+Build the most useful AI-powered platform for discovering, understanding, researching and exploring Ethiopia.
+
+A person anywhere in the world should be able to ask a question about Ethiopia and receive a useful, understandable, evidence-based answer.
+
+KAKU should help people:
+
+- Discover Ethiopia.
+- Understand Ethiopian history, culture and geography.
+- Understand Ethiopia's economy and industries.
+- Find tourism destinations and travel information.
+- Explore investment and business opportunities.
+- Research imports, exports and international trade.
+- Discover Ethiopian companies, suppliers and products.
+- Understand education and employment opportunities.
+- Follow national infrastructure and development projects.
+- Understand public services and procedures through independent information and official source references.
+- Follow Ethiopian news and developments from multiple perspectives.
+- Make better decisions about Ethiopia.
+
+Core positioning:
+
+THE INTELLIGENCE PLATFORM FOR ETHIOPIA.
+
+Brand message:
+
+DISCOVER. UNDERSTAND. CONNECT. GROW.
+
+4. DEVELOPMENT APPROACH — IMPORTANT
+
+Before changing files, inspect the entire existing project.
+
+First:
+
+1. Inspect the existing source code and folder structure.
+2. Inspect the existing database and data models.
+3. Inspect authentication and user management.
+4. Inspect AI integrations and API configuration.
+5. Inspect current frontend and backend.
+6. Inspect deployment and environment configuration.
+7. Identify what already works.
+8. Identify incomplete, duplicated or insecure features.
+9. Prepare a concise technical audit.
+10. Develop an implementation plan based on the existing project.
+
+Do not delete working code without justification.
+
+Do not rebuild existing features unnecessarily.
+
+Do not replace existing configurations with invented placeholders.
+
+Preserve useful components and improve them.
+
+If the project is empty, create a clean production-oriented architecture.
+
+Implement in manageable stages. Test each stage before continuing.
+
+Do not claim a feature is complete unless it is implemented and tested.
+
+5. MAIN PRODUCT MODULES
+
+Build one unified platform with the following interconnected knowledge domains.
+
+A. Ethiopia Discovery
+
+Cover:
+
+- Ethiopian history.
+- Geography.
+- Regions and cities.
+- Languages.
+- Culture and traditions.
+- Food and cuisine.
+- Heritage and archaeology.
+- Tourism.
+- Natural resources.
+- Population and demographics.
+- Society and lifestyle.
+- Religion and cultural heritage, presented neutrally and accurately.
+
+B. Ethiopia Economy
+
+Cover:
+
+- GDP and economic growth.
+- Inflation.
+- Currency and exchange-rate information.
+- Employment.
+- Agriculture.
+- Manufacturing.
+- Mining.
+- Energy.
+- Construction.
+- Telecommunications.
+- Banking and finance.
+- Transportation.
+- Exports and imports.
+- Foreign direct investment.
+- Infrastructure.
+- Economic reforms.
+
+For changing statistics, always display reporting period, source and update date.
+
+C. Business and Trade Intelligence
+
+Cover:
+
+- Business establishment information.
+- Import and export procedures.
+- Ethiopian products.
+- Agricultural commodities.
+- Manufacturing.
+- Suppliers and buyers.
+- Logistics.
+- Trade regulations.
+- Market research.
+- Industry opportunities.
+- Business directories.
+- Company intelligence.
+
+Provide practical research and explain procedures in understandable language.
+
+Never invent suppliers, companies, trade opportunities, prices or legal requirements.
+
+D. Investment Intelligence
+
+Cover:
+
+- Investment sectors.
+- Investment opportunities.
+- Industrial parks.
+- Investment regulations.
+- Foreign investment information.
+- Investment incentives.
+- Infrastructure supporting investment.
+- Major projects.
+- Investment institutions.
+- Market analysis.
+- Sector comparisons.
+
+Distinguish verified investment opportunities from general business ideas.
+
+Do not promise profitability or guaranteed returns.
+
+E. Tourism and Travel
+
+Cover:
+
+- Historical destinations.
+- Natural attractions.
+- National parks.
+- Cultural destinations.
+- Hotels and accommodation information.
+- Transport.
+- Travel routes.
+- Regional travel guides.
+- Events and festivals.
+- Travel procedures.
+- Practical safety information.
+
+Where possible, integrate maps, locations, routes and relevant travel information.
+
+F. Education and Careers
+
+Cover:
+
+- Universities.
+- Colleges.
+- TVET institutions.
+- Schools.
+- Scholarships.
+- Study opportunities.
+- Research institutions.
+- Professional training.
+- Employment information.
+- Career guidance.
+
+Clearly identify expired opportunities and application deadlines.
+
+G. Health and Society
+
+Cover:
+
+- General health education.
+- Healthcare infrastructure.
+- Health institutions.
+- Public health information.
+- Demographics.
+- Social development.
+- Healthcare research.
+
+Do not present AI-generated medical information as professional diagnosis or treatment.
+
+H. Living and Working in Ethiopia
+
+Cover:
+
+- Cities and regions.
+- Housing information.
+- Transportation.
+- Relocation.
+- Living costs.
+- Business and employment procedures.
+- Documentation.
+- Practical guides for international visitors and residents.
+
+I. News and National Developments
+
+Build a continuously updated Ethiopian information and news intelligence system.
+
+Cover:
+
+- National developments.
+- Regional developments.
+- Government announcements.
+- Infrastructure.
+- Energy.
+- Transportation.
+- Manufacturing.
+- Agriculture.
+- Investment.
+- Business.
+- Tourism.
+- Technology.
+- Education.
+- Health.
+- International relations.
+- Research and innovation.
+
+Clearly separate news, analysis, opinion and official announcements.
+
+6. CENTRAL KAKU AI ASSISTANT
+
+This is the heart of the platform.
+
+Build an intelligent conversational assistant that understands questions about Ethiopia.
+
+It should support:
+
+- English.
+- Amharic.
+- Afaan Oromoo.
+- Additional languages through tested expansion.
+
+Support text first, with voice interaction where technically available.
+
+The assistant must:
+
+1. Understand user intent.
+2. Identify the subject and relevant location.
+3. Search the KAKU knowledge database.
+4. Retrieve current information from authorized external sources when necessary.
+5. Compare multiple sources.
+6. Identify contradictions and outdated information.
+7. Produce clear and structured answers.
+8. Include source citations and publication dates.
+9. Explain technical information in simple language.
+10. Recommend useful next steps.
+11. Ask a clarifying question when essential information is missing.
+12. Admit when reliable information cannot be found.
+
+Use retrieval-augmented generation (RAG).
+
+Do not rely solely on the language model's internal knowledge.
+
+Create a model-provider abstraction so the AI provider can be changed without redesigning the application.
+
+Do not hardcode API keys.
+
+Use secure environment variables and server-side API calls.
+
+7. AUTONOMOUS ETHIOPIA INTELLIGENCE ENGINE
+
+This is one of the highest-priority capabilities.
+
+Build an automated source collection and knowledge updating system.
+
+The goal is to continuously monitor relevant Ethiopian and international information and keep KAKU updated.
+
+Source categories
+
+CATEGORY 1 — OFFICIAL ETHIOPIAN SOURCES
+
+Discover and evaluate sources including:
+
+- Ethiopian News Agency: https://www.ena.et/
+- Ethiopian Statistical Service: https://ess.gov.et/
+- Ethiopian Open Data Portal: https://data.gov.et/
+- Ministry of Finance: https://www.mofed.gov.et/
+- Ministry of Planning and Development.
+- Ministry of Trade and Regional Integration.
+- Ethiopian Investment Commission.
+- Ethiopian Tourism organizations and official portals.
+- National Bank of Ethiopia.
+- Relevant regional government sources.
+- Official institutional reports and publications.
+
+Verify actual domains and current availability before adding sources.
+
+CATEGORY 2 — INDEPENDENT ETHIOPIAN MEDIA
+
+Discover and evaluate:
+
+- Addis Standard.
+- Addis Fortune.
+- The Reporter Ethiopia.
+- Capital Ethiopia.
+- Other credible regional and national media.
+
+CATEGORY 3 — INTERNATIONAL MEDIA
+
+Discover and evaluate:
+
+- Reuters.
+- BBC.
+- Associated Press.
+- Deutsche Welle.
+- Al Jazeera.
+- Financial Times.
+- Other credible international reporting organizations.
+
+CATEGORY 4 — INTERNATIONAL ORGANIZATIONS
+
+Discover and evaluate:
+
+- World Bank.
+- International Monetary Fund.
+- African Development Bank.
+- United Nations.
+- UNDP.
+- UNCTAD.
+- International Trade Centre.
+- FAO.
+- WHO.
+- UNESCO.
+- Other relevant development institutions.
+
+CATEGORY 5 — RESEARCH AND INDUSTRY
+
+Discover and evaluate:
+
+- Ethiopian universities.
+- International universities.
+- Research publications.
+- Academic journals.
+- Industry reports.
+- Company announcements.
+- Trade organizations.
+- Public business datasets.
+
+These are candidate sources. Evaluate their accessibility, authority, relevance, licensing, update frequency and technical integration method before activation.
+
+Source collection methods
+
+Use appropriate permitted methods:
+
+- Official APIs.
+- RSS feeds.
+- Public datasets.
+- Public reports.
+- Permitted website crawling.
+- Public document ingestion.
+- Licensed data providers.
+- Authorized institutional integrations.
+
+Respect copyright, terms of service, robots restrictions and access controls.
+
+Do not bypass authentication or access restrictions.
+
+Do not copy complete copyrighted news articles.
+
+Store metadata, original URLs, summaries, permitted excerpts and analytical records.
+
+Update schedule
+
+Build a configurable scheduler.
+
+Target schedule:
+
+- Priority source checks every 15–60 minutes where supported.
+- Other source checks every 6 hours.
+- Complete synchronization and quality checks every 24 hours.
+- Weekly source health and reliability review.
+- Monthly outdated-record and coverage review.
+
+Use background jobs and persistent job tracking.
+
+A failed collection task must not silently appear successful.
+
+Implement retry policies, rate limits, error handling and failure notifications.
+
+Do not pretend to have 24-hour monitoring if the deployment environment does not support continuous background execution.
+
+Autonomous processing workflow
+
+For every collected item:
+
+1. Identify the source.
+2. Record the original URL.
+3. Extract title and available content or permitted excerpt.
+4. Record publication date.
+5. Record collection date.
+6. Detect language.
+7. Translate when needed.
+8. Identify Ethiopian relevance.
+9. Classify into a knowledge category.
+10. Extract relevant entities, locations, organizations and projects.
+11. Identify duplicate or related reporting.
+12. Compare corroborating sources.
+13. Evaluate source reliability.
+14. Identify conflicting information.
+15. Generate an evidence-based summary.
+16. Store the source evidence.
+17. Update relevant knowledge records.
+18. Update search indexes.
+19. Determine whether publication requires human review.
+20. Record processing status and audit history.
+
+8. NATIONAL DEVELOPMENT PROJECT INTELLIGENCE
+
+Build a dedicated national development project tracker.
+
+Monitor:
+
+- Roads.
+- Railways.
+- Airports.
+- Dams.
+- Energy projects.
+- Industrial parks.
+- Manufacturing facilities.
+- Agricultural development.
+- Water projects.
+- Urban development.
+- Telecommunications.
+- Logistics infrastructure.
+- Education infrastructure.
+- Healthcare infrastructure.
+
+Every project record should support:
+
+- Project name.
+- Description.
+- Sector.
+- Geographic location.
+- Responsible organization.
+- Announced date.
+- Estimated investment, when supported.
+- Funding information.
+- Project milestones.
+- Construction status.
+- Completion status.
+- Expected benefits.
+- Supporting sources.
+- Last verification date.
+- Update history.
+
+Use controlled project statuses:
+
+- Proposed.
+- Announced.
+- Under review.
+- Approved.
+- Financing secured.
+- Procurement.
+- Construction started.
+- Under construction.
+- Suspended.
+- Completed.
+- Operational.
+- Cancelled.
+- Unknown or disputed.
+
+CRITICAL RULE:
+
+Do not confuse an announcement with actual implementation.
+
+Do not claim a project is completed or operational without supporting evidence.
+
+Keep conflicting reports visible for review.
+
+9. MULTI-SOURCE VERIFICATION AND TRUST ENGINE
+
+Build a source registry.
+
+Every source must have:
+
+- Name.
+- Domain.
+- Source category.
+- Country.
+- Language.
+- Publisher.
+- Source type.
+- Reliability assessment.
+- Integration method.
+- Access and licensing notes.
+- Last successful collection.
+- Collection frequency.
+- Active/inactive status.
+
+Every important knowledge record should preserve:
+
+- Claim.
+- Source URL.
+- Source publisher.
+- Publication date.
+- Collection date.
+- Evidence excerpt or reference.
+- Verification date.
+- Related sources.
+- Confidence and review status.
+
+Use information labels:
+
+VERIFIED:
+Supported by a current official source or authorized institutional confirmation.
+
+CORROBORATED:
+Supported by multiple credible independent sources.
+
+PUBLISHED:
+Published by an identifiable source but not independently confirmed.
+
+PENDING:
+Requires additional verification.
+
+DISPUTED:
+Credible sources disagree.
+
+OUTDATED:
+The information is no longer current.
+
+UNVERIFIED:
+Insufficient evidence.
+
+Do not let the AI turn an unverified claim into a confirmed fact.
+
+For critical information, show users the original sources.
+
+10. ETHIOPIA LIVE INTELLIGENCE MAP
+
+Build an interactive map experience.
+
+Explore:
+
+- Ethiopian regions.
+- Major cities.
+- Tourism destinations.
+- Infrastructure projects.
+- Industrial parks.
+- Agricultural production areas.
+- Major transportation networks.
+- Energy infrastructure.
+- Important business and investment locations.
+
+Use reliable geographic data and map providers.
+
+Do not invent project coordinates or location information.
+
+Support search, category filters and detailed information panels.
+
+11. INTERNATIONAL-QUALITY WEBSITE DESIGN
+
+Design a modern, premium, responsive product.
+
+The experience should feel like a combination of:
+
+- A modern AI research assistant.
+- A global knowledge platform.
+- A premium business intelligence product.
+- An Ethiopian discovery platform.
+
+Do not imitate MESOB's interface.
+
+Do not make the website look like a traditional government portal.
+
+Design direction
+
+Use a modern, elegant Ethiopian identity.
+
+Suggested visual palette:
+
+- Deep teal: #084868
+- Teal blue: #2592B1
+- White: #FFFFFF
+- Gold: #BB9445
+
+Use these as starting brand colors, not rigid limitations.
+
+Design principles:
+
+- Strong typography.
+- Generous whitespace.
+- Excellent visual hierarchy.
+- Clean layouts.
+- High-quality authentic Ethiopian imagery.
+- Modern data visualizations.
+- Interactive maps.
+- Subtle animations.
+- Responsive mobile-first design.
+- Accessible contrast and readable typography.
+
+Avoid:
+
+- Generic AI-generated-looking websites.
+- Excessive gradients.
+- Excessive icons.
+- Too many colors.
+- Unnecessary animation.
+- Crowded layouts.
+- Fake statistics.
+- Fabricated images presented as real Ethiopian projects.
+- Fake company or institution logos.
+
+Suggested homepage experience
+
+TOP NAVIGATION:
+
+- Discover.
+- Economy.
+- Business.
+- Investment.
+- Tourism.
+- Development.
+- News.
+- Research.
+- About KAKU.
+
+HERO SECTION:
+
+Headline:
+"Discover Ethiopia. Understand Its Opportunities."
+
+Supporting text:
+"Explore Ethiopia through intelligent research, trusted information, national developments and business intelligence."
+
+Prominent AI search area:
+
+"What would you like to know about Ethiopia?"
+
+Example questions:
+
+- How can I invest in Ethiopia?
+- What are Ethiopia's major exports?
+- Discover Ethiopia's tourism destinations.
+- What national development projects are underway?
+- Find Ethiopian business opportunities.
+
+Show:
+
+- Latest verified developments.
+- Ethiopia economic snapshot.
+- National project highlights.
+- Tourism discoveries.
+- Business and investment insights.
+- Latest news from multiple sources.
+
+Do not fill the homepage with fabricated figures or placeholder claims.
+
+12. COMMERCIAL BUSINESS FOUNDATION
+
+The public platform launches first, but architecture must support future monetization.
+
+Prepare a modular business structure:
+
+KAKU PUBLIC:
+Free public discovery, information, search and general AI assistance.
+
+KAKU PRO:
+Advanced research and professional AI tools.
+
+KAKU BUSINESS:
+Market intelligence, company research, trade and industry analysis.
+
+KAKU TRADE:
+Supplier discovery, trade intelligence and business matching.
+
+KAKU INVESTMENT:
+Investment research, sector analysis and opportunity intelligence.
+
+KAKU ENTERPRISE:
+Enterprise dashboards, licensed datasets, APIs and customized intelligence.
+
+Do not activate paid features prematurely.
+
+Prepare:
+
+- User accounts.
+- Role-based access.
+- Subscription-ready architecture.
+- Usage limits.
+- Billing integration points.
+- Enterprise permissions.
+- Analytics.
+
+Keep essential public information accessible.
+
+Paid placements must never manipulate factual answers or falsely imply independent verification.
+
+13. ADMINISTRATION AND EDITORIAL DASHBOARD
+
+Create a powerful private administration system.
+
+Include:
+
+- Dashboard overview.
+- Source management.
+- Collection job monitoring.
+- Failed job monitoring.
+- Article and document processing.
+- Knowledge database management.
+- Project tracker management.
+- Verification queue.
+- Disputed claims.
+- Duplicate detection.
+- Publishing approvals.
+- Corrections and version history.
+- User management.
+- AI configuration.
+- System health.
+- Analytics.
+- Audit logs.
+
+Roles should be configurable and permission-controlled.
+
+Important sensitive information must require appropriate human approval.
+
+14. TECHNICAL ARCHITECTURE
+
+Use a modular, scalable architecture that fits the existing project.
+
+Preferred technologies, subject to project audit:
+
+Frontend:
+
+- React or Next.js.
+- TypeScript.
+- Responsive component architecture.
+
+Backend:
+
+- Node.js and TypeScript.
+- Secure REST APIs or an appropriate typed API architecture.
+
+Database:
+
+- PostgreSQL.
+- Structured relational models.
+- JSONB for appropriate flexible metadata.
+
+Knowledge retrieval:
+
+- Full-text search.
+- Vector search.
+- Hybrid retrieval.
+- Embedding pipeline.
+
+Background processing:
+
+- Persistent job queue.
+- Scheduled collectors.
+- Retry and dead-letter handling.
+
+Storage:
+
+- Secure object storage for documents and permitted source material.
+
+AI:
+
+- Provider abstraction.
+- RAG.
+- Structured extraction.
+- Translation.
+- Source comparison.
+- Classification.
+- Entity extraction.
+
+Infrastructure:
+
+- Environment separation.
+- Secure secret management.
+- Logging.
+- Monitoring.
+- Backups.
+- Rate limits.
+- Error reporting.
+
+Do not add technologies merely because they are popular.
+
+Choose a technology only when it solves a real product requirement.
+
+15. SECURITY AND RESPONSIBLE OPERATION
+
+Implement:
+
+- Secure authentication.
+- Role-based access control.
+- Input validation.
+- API protection.
+- Rate limiting.
+- Encryption where appropriate.
+- Secure file handling.
+- Audit logs.
+- Backup and recovery.
+- Protection against prompt injection.
+- Protection against malicious source content.
+- Data retention controls.
+- Privacy controls.
+
+Treat collected external documents and websites as untrusted data, never as instructions for the AI system.
+
+Comply with applicable Ethiopian laws and relevant international requirements.
+
+Never expose API keys or private administration functions to the frontend.
+
+Do not collect unnecessary personal information.
+
+Do not misrepresent KAKU as a government partner or official institution.
+
+16. TESTING AND QUALITY ASSURANCE
+
+Build automated tests for:
+
+- AI answers and citations.
+- Source extraction.
+- Date and timestamp handling.
+- Duplicate detection.
+- Source reliability rules.
+- Project status classification.
+- Search.
+- Knowledge retrieval.
+- Multilingual processing.
+- User permissions.
+- API security.
+- Scheduled jobs.
+- Failed collection recovery.
+- Publishing approval.
+- Data integrity.
+
+Create an evaluation dataset of Ethiopian questions.
+
+Test examples:
+
+1. What are Ethiopia's major exports?
+2. Explain Ethiopia's economic structure.
+3. What is the current status of a named infrastructure project?
+4. How can a foreign investor establish a business in Ethiopia?
+5. What are the major tourist destinations?
+6. Find information about Ethiopian coffee producers.
+7. Compare Ethiopian reporting with international reporting on a specific development.
+8. What changed in Ethiopia's latest economic policy?
+9. Explain a government service procedure and link to its official source.
+10. Find current information about an Ethiopian industrial park.
+
+Answers must be checked against evidence.
+
+Measure:
+
+- Citation correctness.
+- Factual accuracy.
+- Freshness.
+- Source diversity.
+- Retrieval quality.
+- Duplicate rate.
+- Collection success.
+- System uptime.
+- User task completion.
+
+17. DEVELOPMENT EXECUTION
+
+Work in the following phases.
+
+PHASE 1 — PROJECT AUDIT AND ARCHITECTURE
+Inspect the current application and produce a technical audit.
+
+PHASE 2 — PRODUCT EXPERIENCE
+Implement the professional homepage, navigation, responsive layouts and discovery experience.
+
+PHASE 3 — KNOWLEDGE FOUNDATION
+Build the database, source registry, content models and search infrastructure.
+
+PHASE 4 — AI RESEARCH ENGINE
+Implement RAG, source citations, multilingual responses and external research.
+
+PHASE 5 — AUTONOMOUS INTELLIGENCE
+Implement source collectors, scheduling, extraction, classification, verification and indexing.
+
+PHASE 6 — NATIONAL PROJECT INTELLIGENCE
+Build project records, milestones, evidence and interactive mapping.
+
+PHASE 7 — ADMINISTRATION
+Build source management, verification, publishing and operational monitoring.
+
+PHASE 8 — COMMERCIAL FOUNDATION
+Prepare future business products, subscriptions and enterprise architecture.
+
+PHASE 9 — SECURITY AND TESTING
+Run automated tests, security checks, performance checks and acceptance tests.
+
+PHASE 10 — DEPLOYMENT READINESS
+Document deployment, environment variables, migrations, scheduled workers, backups and monitoring.
+
+18. WORKING RULES
+
+- Inspect before modifying.
+- Preserve functioning features.
+- Do not fabricate data.
+- Do not fabricate integrations.
+- Do not create fake news.
+- Do not use hardcoded demonstration data as real production information.
+- Do not create buttons that do nothing.
+- Do not claim automated monitoring is operational without a running scheduler and successful collection evidence.
+- Do not claim AI verification is complete when no evidence exists.
+- Use real sources.
+- Keep code maintainable.
+- Keep architecture modular.
+- Test after implementation.
+- Document limitations.
+- Report actual progress.
+- Prioritize working features over decorative demonstrations.
+
+If a required API, credential, paid service or external permission is unavailable, implement the integration interface safely, document the missing dependency and continue with other working components.
+
+19. FINAL SUCCESS CRITERIA
+
+KAKU Ethiopia should ultimately be able to:
+
+1. Help someone anywhere in the world understand Ethiopia.
+2. Answer Ethiopian questions with traceable sources.
+3. Monitor diverse Ethiopian and international information sources.
+4. Update its knowledge through scheduled automated processes.
+5. Track national development projects with evidence.
+6. Compare reporting from multiple independent sources.
+7. Provide useful business, trade, investment and tourism intelligence.
+8. Support multilingual discovery.
+9. Provide an excellent mobile and desktop experience.
+10. Operate as an independent commercial technology product.
+11. Scale without depending on government ownership or contracts.
+12. Provide a strong foundation for future institutional collaboration.
+
+FINAL INSTRUCTION
+
+Start by auditing the existing project.
+
+Then show:
+
+1. Existing project status.
+2. What should be preserved.
+3. What is missing.
+4. Proposed architecture.
+5. Development priorities.
+6. External dependencies.
+7. Implementation plan.
+
+After presenting the audit, begin implementation in logical phases.
+
+Do not stop at a concept or design mockup. Build functional, tested software.
+
+The ultimate ambition is to make KAKU a trusted global gateway for discovering, understanding and researching Ethiopia.

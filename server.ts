@@ -1,0 +1,2554 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { and, desc, eq, ilike, or } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from './src/db/index.ts';
+import {
+  aiQueries,
+  auditLogs,
+  businessBookings,
+  businessDirectory,
+  claimEvidence,
+  commercialListings,
+  communitySubmissions,
+  economicIndicators,
+  ingestionJobs,
+  knowledgeRecords,
+  mapLocations,
+  nationalProjects,
+  sources,
+  users,
+} from './src/db/schema.ts';
+import { AuthRequest, optionalAuth, requireAuth, requireRole } from './src/middleware/auth.ts';
+import { rateLimit } from './src/middleware/rateLimit.ts';
+import { isSafeHttpUrl, sanitizeUntrustedText, sha256, slugify } from './src/lib/security.ts';
+import { AiServiceError, aiProvider } from './src/services/aiProvider.ts';
+import {
+  runDueSources,
+  runSourceCollection,
+  startAutonomousScheduler,
+} from './src/services/collector.ts';
+import { getCorroborationReport } from './src/services/corroboration.ts';
+import {
+  DOMAIN_DEFINITIONS,
+  getDomainIntelligenceBundle,
+  getRegionDetailBySlug,
+  getRegionsDirectory,
+} from './src/services/domainIntelligence.ts';
+import {
+  BUSINESS_CATEGORIES,
+  ensureBusinessMarketplaceSeed,
+  searchBusinessesWithAI,
+} from './src/services/businessMarketplace.ts';
+import { getEntityDetailBySlug, getEntityDirectory, getEthiopiaOpportunityGraph } from './src/services/knowledgeGraph.ts';
+import { retrieveCrossDomainEvidence, retrieveEthiopianEvidence } from './src/services/retrieval.ts';
+import { ensureInitialSeed } from './src/services/seedData.ts';
+import { getCompetitiveCapabilityMatrix } from './src/services/competitiveMatrix.ts';
+import { getMarketIntelligencePrices } from './src/services/marketIntelligence.ts';
+import { getOpportunityRadarLeads } from './src/services/opportunityRadar.ts';
+import { createRfq, getRfqs, addQuotationToRfq } from './src/services/requestNetwork.ts';
+import { 
+  getBusinessVerification, 
+  getBusinessVerificationDimensions, 
+  updateVerificationDimensionItem,
+  submitFraudReport,
+  getFraudReports,
+  resolveFraudReport,
+  submitBusinessAppeal,
+  getBusinessAppeals,
+  resolveBusinessAppeal,
+  detectDuplicateBusinesses
+} from './src/services/trustNetwork.ts';
+import { 
+  getBusinessWorkspaceData, 
+  createBusinessLead, 
+  updateLeadStage, 
+  addBusinessTeamMember 
+} from './src/services/businessCopilot.ts';
+import { 
+  generateTravelItinerary, 
+  getTravelDestinationsWithBusinesses 
+} from './src/services/travelCompanion.ts';
+import { 
+  submitKnowledgeContribution, 
+  getKnowledgeContributions, 
+  reviewKnowledgeContribution 
+} from './src/services/openKnowledge.ts';
+import { 
+  getRegionalCoverageAnalytics, 
+  getEthiopianPaymentProvidersAnalysis, 
+  getOfflineOnboardingSchema 
+} from './src/services/coverageStrategy.ts';
+import {
+  createNationalMemoryRecord,
+  getNationalMemoryRecordWithHistory,
+  queryNationalMemory,
+  reviseNationalMemoryRecord,
+} from './src/services/nationalMemory.ts';
+import { getNationalCoverageIntelligence } from './src/services/nationalCoverage.ts';
+import { getCitiesDirectory, getCityDossierBySlug } from './src/services/cityIntelligence.ts';
+import { getNationalAssets } from './src/services/nationalAssets.ts';
+import { compareEthiopiaBenchmarks, syncBenchmarksFromWorldBank } from './src/services/internationalBenchmark.ts';
+import {
+  getDevelopmentObservatory,
+  getProjectObservatoryHistory,
+  updateObservatoryProjectWithHistory,
+} from './src/services/nationalObservatory.ts';
+import { getJobsSkillsIntelligence } from './src/services/jobsSkillsIntelligence.ts';
+import { getPublicServices } from './src/services/publicServices.ts';
+import { getClimateResilienceIntel } from './src/services/climateResilience.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), camera=()');
+  next();
+});
+
+const COMMERCIAL_TIERS = [
+  {
+    code: 'KAKU_PUBLIC',
+    name: 'KAKU Public',
+    audience: 'Citizens, students, travelers, and global researchers',
+    status: 'Active',
+    monthlyLimit: '25 AI research briefings/day',
+    features: [
+      'Full Ethiopia Discovery & Cultural Archive',
+      'National Development Project Tracker & Live Map',
+      'Multilingual AI Assistant (English, Amharic, Afaan Oromoo)',
+      'Traceable source citations & verification badges',
+    ],
+  },
+  {
+    code: 'KAKU_PRO',
+    name: 'KAKU Pro',
+    audience: 'Analysts, journalists, policy researchers, and academics',
+    status: 'Architecture Ready',
+    monthlyLimit: '250 deep research briefings/day',
+    features: [
+      'Cross-source claim contradiction matrix',
+      'Historical indicator & timeline comparison',
+      'Exportable research dossiers (Markdown & JSON)',
+    ],
+  },
+  {
+    code: 'KAKU_BUSINESS',
+    name: 'KAKU Business',
+    audience: 'Domestic enterprises, consultants, and market entry teams',
+    status: 'Architecture Ready',
+    monthlyLimit: '500 briefings/day + workspace seats',
+    features: [
+      'Sector regulatory watchlists (NBE, EIC, MoTRI)',
+      'Regional logistics & industrial park briefings',
+      'Multi-seat editorial notes & saved dossiers',
+    ],
+  },
+  {
+    code: 'KAKU_TRADE',
+    name: 'KAKU Trade',
+    audience: 'Exporters, importers, commodity buyers, and logistics operators',
+    status: 'Architecture Ready',
+    monthlyLimit: 'Unlimited commodity & customs intelligence',
+    features: [
+      'Coffee, oilseed, horticulture, and mineral trade flows',
+      'Customs & Addis–Djibouti corridor operational briefs',
+      'Verified chamber & export association directories',
+    ],
+  },
+  {
+    code: 'KAKU_INVESTMENT',
+    name: 'KAKU Investment',
+    audience: 'Institutional investors, DFIs, and private capital funds',
+    status: 'Architecture Ready',
+    monthlyLimit: 'Full macro & project diligence suite',
+    features: [
+      'Industrial park & SEZ incentive intelligence',
+      'Sovereign macro & IMF/World Bank indicator alerts',
+      'Independent risk & milestone verification logs',
+    ],
+  },
+  {
+    code: 'KAKU_ENTERPRISE',
+    name: 'KAKU Enterprise',
+    audience: 'Multilateral institutions, embassies, and global corporations',
+    status: 'Architecture Ready',
+    monthlyLimit: 'Dedicated API quotas & custom collectors',
+    features: [
+      'Licensed structured datasets & REST API access',
+      'Custom institutional source feeds & SLA monitoring',
+      'Role-based SSO & audit compliance exports',
+    ],
+  },
+];
+
+const BENCHMARK_QUESTIONS = [
+  "What are Ethiopia's major exports?",
+  "Explain Ethiopia's economic structure.",
+  'What is the current status of the Grand Ethiopian Renaissance Dam?',
+  'How can a foreign investor establish a business in Ethiopia?',
+  'What are the major UNESCO tourist destinations in Ethiopia?',
+  'What is known about Ethiopian coffee producing regions like Yirgacheffe and Jimma?',
+  'Compare official and independent perspectives on Ethiopia’s 2024 exchange rate reform.',
+  'What changed in Ethiopia’s latest macroeconomic policy?',
+  'Explain Hawassa Industrial Park status and regulatory context.',
+  'What practical guidance exists for living and working in Addis Ababa?',
+];
+
+async function recordAudit(
+  actor: AuthRequest['dbUser'],
+  action: string,
+  targetType: string,
+  targetId: string,
+  details?: Record<string, unknown>
+) {
+  if (!actor) return;
+  try {
+    await db.insert(auditLogs).values({
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      action,
+      targetType,
+      targetId,
+      details: details || {},
+    });
+  } catch (error) {
+    console.error('Failed to write audit log:', error);
+  }
+}
+
+app.get('/api/health', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    res.json({
+      status: 'ok',
+      platform: 'KAKU Ethiopia',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.error('Health check failed:', error);
+    res.status(503).json({
+      status: 'degraded',
+      error: 'Database service unavailable. Please retry shortly.',
+    });
+  }
+});
+
+app.get('/api/overview', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    const [records, indicators, projects, activeSources, jobs] = await Promise.all([
+      db
+        .select({
+          id: knowledgeRecords.id,
+          slug: knowledgeRecords.slug,
+          title: knowledgeRecords.title,
+          summary: knowledgeRecords.summary,
+          domain: knowledgeRecords.domain,
+          recordType: knowledgeRecords.recordType,
+          verificationStatus: knowledgeRecords.verificationStatus,
+          dataOrigin: knowledgeRecords.dataOrigin,
+          isSeedData: knowledgeRecords.isSeedData,
+          region: knowledgeRecords.region,
+          sourceName: knowledgeRecords.sourceName,
+          sourceUrl: knowledgeRecords.sourceUrl,
+          publishedAt: knowledgeRecords.publishedAt,
+          reportingPeriod: knowledgeRecords.reportingPeriod,
+          entities: knowledgeRecords.entities,
+        })
+        .from(knowledgeRecords)
+        .where(eq(knowledgeRecords.reviewStatus, 'published'))
+        .orderBy(desc(knowledgeRecords.publishedAt), desc(knowledgeRecords.id))
+        .limit(36),
+      db.select().from(economicIndicators),
+      db.select().from(nationalProjects).orderBy(desc(nationalProjects.lastVerifiedAt)),
+      db.select().from(sources).where(eq(sources.isActive, true)),
+      db.select().from(ingestionJobs).orderBy(desc(ingestionJobs.startedAt)).limit(10),
+    ]);
+
+    res.json({
+      records,
+      indicators,
+      projects,
+      sourcesCount: activeSources.length,
+      recentJobs: jobs,
+    });
+  } catch (error) {
+    console.error('Overview endpoint failed:', error);
+    res.status(500).json({ error: 'Unable to load KAKU Ethiopia overview.' });
+  }
+});
+
+app.get('/api/knowledge', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const domain = typeof req.query.domain === 'string' ? req.query.domain.trim() : '';
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const origin = typeof req.query.origin === 'string' ? req.query.origin.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+    const conditions = [eq(knowledgeRecords.reviewStatus, 'published')];
+    if (domain && domain !== 'all') {
+      conditions.push(eq(knowledgeRecords.domain, domain));
+    }
+    if (status && status !== 'all') {
+      conditions.push(eq(knowledgeRecords.verificationStatus, status));
+    }
+    if (origin && origin !== 'all') {
+      conditions.push(eq(knowledgeRecords.dataOrigin, origin));
+    }
+    if (q) {
+      const pattern = `%${q}%`;
+      const searchCond = or(
+        ilike(knowledgeRecords.title, pattern),
+        ilike(knowledgeRecords.summary, pattern),
+        ilike(knowledgeRecords.content, pattern)
+      );
+      if (searchCond) conditions.push(searchCond);
+    }
+
+    const rows = await db
+      .select({
+        id: knowledgeRecords.id,
+        slug: knowledgeRecords.slug,
+        title: knowledgeRecords.title,
+        summary: knowledgeRecords.summary,
+        content: knowledgeRecords.content,
+        domain: knowledgeRecords.domain,
+        recordType: knowledgeRecords.recordType,
+        verificationStatus: knowledgeRecords.verificationStatus,
+        dataOrigin: knowledgeRecords.dataOrigin,
+        isSeedData: knowledgeRecords.isSeedData,
+        language: knowledgeRecords.language,
+        region: knowledgeRecords.region,
+        sourceName: knowledgeRecords.sourceName,
+        sourceUrl: knowledgeRecords.sourceUrl,
+        publishedAt: knowledgeRecords.publishedAt,
+        reportingPeriod: knowledgeRecords.reportingPeriod,
+        entities: knowledgeRecords.entities,
+      })
+      .from(knowledgeRecords)
+      .where(and(...conditions))
+      .orderBy(desc(knowledgeRecords.publishedAt), desc(knowledgeRecords.id))
+      .limit(80);
+
+    res.json({ records: rows });
+  } catch (error) {
+    console.error('Knowledge query failed:', error);
+    res.status(500).json({ error: 'Failed to retrieve knowledge records.' });
+  }
+});
+
+app.get('/api/knowledge/:slug', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const [record] = await db
+      .select()
+      .from(knowledgeRecords)
+      .where(eq(knowledgeRecords.slug, req.params.slug))
+      .limit(1);
+
+    if (!record || record.reviewStatus !== 'published') {
+      return res.status(404).json({ error: 'Knowledge record not found.' });
+    }
+
+    const evidence = await db
+      .select()
+      .from(claimEvidence)
+      .where(eq(claimEvidence.knowledgeRecordId, record.id));
+
+    res.json({ record, evidence });
+  } catch (error) {
+    console.error('Knowledge detail failed:', error);
+    res.status(500).json({ error: 'Failed to load knowledge record details.' });
+  }
+});
+
+app.get('/api/projects', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const sector = typeof req.query.sector === 'string' ? req.query.sector.trim() : '';
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+
+    const conditions = [];
+    if (sector && sector !== 'all') {
+      conditions.push(eq(nationalProjects.sector, sector));
+    }
+    if (status && status !== 'all') {
+      conditions.push(eq(nationalProjects.status, status));
+    }
+
+    const rows = conditions.length
+      ? await db.select().from(nationalProjects).where(and(...conditions))
+      : await db.select().from(nationalProjects);
+
+    res.json({ projects: rows });
+  } catch (error) {
+    console.error('Projects query failed:', error);
+    res.status(500).json({ error: 'Failed to retrieve national projects.' });
+  }
+});
+
+app.get('/api/map', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+
+    const [locations, projects] = await Promise.all([
+      category && category !== 'all' && category !== 'project'
+        ? db.select().from(mapLocations).where(eq(mapLocations.category, category))
+        : db.select().from(mapLocations),
+      db.select().from(nationalProjects),
+    ]);
+
+    const projectMarkers = projects.map((p) => ({
+      id: `project-${p.id}`,
+      name: p.name,
+      category: 'project',
+      sector: p.sector,
+      status: p.status,
+      region: p.region,
+      latitude: p.latitude,
+      longitude: p.longitude,
+      summary: p.description,
+      sourceName: p.supportingSources?.[0]?.name || p.responsibleOrg,
+      sourceUrl: p.supportingSources?.[0]?.url || 'https://www.ena.et/',
+      verificationStatus: p.verificationStatus,
+    }));
+
+    const locationMarkers =
+      category === 'project'
+        ? []
+        : locations.map((l) => ({
+            id: `loc-${l.id}`,
+            name: l.name,
+            category: l.category,
+            sector: l.category,
+            status: 'Verified Location',
+            region: l.region,
+            latitude: l.latitude,
+            longitude: l.longitude,
+            summary: l.summary,
+            sourceName: l.sourceName,
+            sourceUrl: l.sourceUrl,
+            verificationStatus: 'PUBLISHED',
+          }));
+
+    res.json({
+      markers: [...projectMarkers, ...locationMarkers],
+    });
+  } catch (error) {
+    console.error('Map endpoint failed:', error);
+    res.status(500).json({ error: 'Failed to load geographic intelligence markers.' });
+  }
+});
+
+app.get('/api/sources', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    const list = await db.select().from(sources).orderBy(desc(sources.reliabilityScore));
+    const healthSummary = {
+      active_collecting: list.filter((s) => s.isActive && s.healthStatus === 'active_collecting').length,
+      temporarily_failing: list.filter((s) => s.isActive && s.healthStatus === 'temporarily_failing').length,
+      registered_unintegrated: list.filter((s) => s.isActive && s.healthStatus === 'registered_unintegrated').length,
+      awaiting_credentials: list.filter((s) => s.isActive && s.healthStatus === 'awaiting_credentials').length,
+      disabled: list.filter((s) => !s.isActive || s.healthStatus === 'disabled').length,
+      total: list.length,
+    };
+    res.json({ sources: list, healthSummary });
+  } catch (error) {
+    console.error('Sources query failed:', error);
+    res.status(500).json({ error: 'Failed to load source registry.' });
+  }
+});
+
+app.get('/api/tiers', (_req, res) => {
+  res.json({ tiers: COMMERCIAL_TIERS });
+});
+
+app.get('/api/entities', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const entityType = typeof req.query.type === 'string' ? req.query.type.trim() : 'all';
+    const domain = typeof req.query.domain === 'string' ? req.query.domain.trim() : 'all';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const data = await getEntityDirectory({ entityType, domain, q });
+    res.json(data);
+  } catch (error) {
+    console.error('Entity directory failed:', error);
+    res.status(500).json({ error: 'Failed to load canonical Ethiopia entity registry.' });
+  }
+});
+
+app.get('/api/entities/:slug', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const detail = await getEntityDetailBySlug(req.params.slug);
+    if (!detail) {
+      return res.status(404).json({ error: 'Canonical entity not found.' });
+    }
+    res.json(detail);
+  } catch (error) {
+    console.error('Entity detail failed:', error);
+    res.status(500).json({ error: 'Failed to load entity dossier.' });
+  }
+});
+
+app.get('/api/corroboration', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    const clusters = await getCorroborationReport();
+    res.json({ clusters });
+  } catch (error) {
+    console.error('Corroboration report failed:', error);
+    res.status(500).json({ error: 'Failed to load cross-source claim corroboration.' });
+  }
+});
+
+app.get('/api/commercial/listings', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const listingType = typeof req.query.type === 'string' ? req.query.type.trim() : 'all';
+    const sector = typeof req.query.sector === 'string' ? req.query.sector.trim() : '';
+    const conditions = [eq(commercialListings.status, 'active')];
+    if (listingType && listingType !== 'all') {
+      conditions.push(eq(commercialListings.listingType, listingType));
+    }
+    if (sector && sector !== 'all') {
+      conditions.push(ilike(commercialListings.sector, `%${sector}%`));
+    }
+    const rows = await db
+      .select()
+      .from(commercialListings)
+      .where(and(...conditions))
+      .orderBy(commercialListings.isSponsored, desc(commercialListings.id));
+
+    res.json({
+      listings: rows,
+      editorialIndependenceNotice:
+        'Commercial directory entries and disclosed sponsored placements are strictly isolated from KAKU factual search ranking, AI synthesis, and verification statuses.',
+    });
+  } catch (error) {
+    console.error('Commercial listings failed:', error);
+    res.status(500).json({ error: 'Failed to load commercial opportunity listings.' });
+  }
+});
+
+app.get('/api/domains', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    res.json({ domains: DOMAIN_DEFINITIONS });
+  } catch (error) {
+    console.error('Domains list failed:', error);
+    res.status(500).json({ error: 'Failed to load domain definitions.' });
+  }
+});
+
+app.get('/api/domains/:domainId', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const domainId = req.params.domainId.trim().toLowerCase();
+    if (!DOMAIN_DEFINITIONS.some((d) => d.id === domainId)) {
+      return res.status(404).json({ error: 'Unknown intelligence domain.' });
+    }
+    const bundle = await getDomainIntelligenceBundle(domainId);
+    res.json(bundle);
+  } catch (error) {
+    console.error('Domain bundle failed:', error);
+    res.status(500).json({ error: 'Failed to load domain intelligence bundle.' });
+  }
+});
+
+app.get('/api/regions', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    const data = await getRegionsDirectory();
+    res.json(data);
+  } catch (error) {
+    console.error('Regions directory failed:', error);
+    res.status(500).json({ error: 'Failed to load Ethiopian regions directory.' });
+  }
+});
+
+app.get('/api/regions/:slug', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const detail = await getRegionDetailBySlug(req.params.slug);
+    if (!detail) {
+      return res.status(404).json({ error: 'Ethiopian region not found.' });
+    }
+    res.json(detail);
+  } catch (error) {
+    console.error('Region detail failed:', error);
+    res.status(500).json({ error: 'Failed to load region dossier.' });
+  }
+});
+
+export const communitySubmissionSchema = z.object({
+  submissionType: z.enum([
+    'knowledge_correction',
+    'tourism_destination',
+    'institution_profile',
+    'business_listing',
+    'regional_update',
+  ]),
+  domain: z.enum([
+    'discovery',
+    'tourism',
+    'economy',
+    'business',
+    'investment',
+    'education',
+    'health',
+    'living',
+    'news',
+    'infrastructure',
+    'government',
+    'agriculture',
+  ]),
+  region: z.string().min(2).max(120),
+  title: z.string().min(4).max(200),
+  organizationName: z.string().max(160).optional().nullable(),
+  summary: z.string().min(15).max(1500),
+  sourceUrl: z
+    .union([
+      z.literal(''),
+      z.string().url().refine(isSafeHttpUrl, 'Must be a valid public http/https URL'),
+    ])
+    .optional()
+    .nullable(),
+  submitterName: z.string().min(2).max(120),
+  submitterEmail: z.string().email().max(160),
+});
+
+app.post('/api/submissions', rateLimit(10, 60 * 1000), async (req, res) => {
+  const parsed = communitySubmissionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid submission payload.',
+    });
+  }
+
+  try {
+    await ensureInitialSeed();
+    const data = parsed.data;
+    const [created] = await db
+      .insert(communitySubmissions)
+      .values({
+        submissionType: data.submissionType,
+        domain: data.domain,
+        region: sanitizeUntrustedText(data.region, 120),
+        title: sanitizeUntrustedText(data.title, 200),
+        organizationName: data.organizationName
+          ? sanitizeUntrustedText(data.organizationName, 160)
+          : null,
+        summary: sanitizeUntrustedText(data.summary, 1500),
+        sourceUrl: data.sourceUrl && data.sourceUrl.trim() ? data.sourceUrl.trim() : null,
+        submitterName: sanitizeUntrustedText(data.submitterName, 120),
+        submitterEmail: data.submitterEmail.trim().toLowerCase(),
+        status: 'pending_review',
+      })
+      .returning();
+
+    res.status(201).json({
+      submission: created,
+      message:
+        'Thank you. Your submission has entered KAKU Ethiopia’s editorial verification queue and will be reviewed against public sources before publication.',
+    });
+  } catch (error) {
+    console.error('Community submission failed:', error);
+    res.status(500).json({ error: 'Unable to save community submission.' });
+  }
+});
+
+app.get('/api/business-marketplace', async (req, res) => {
+  try {
+    await ensureBusinessMarketplaceSeed();
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const region = typeof req.query.region === 'string' ? req.query.region.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+    const conditions = [eq(businessDirectory.status, 'active')];
+    if (category && category !== 'all') {
+      conditions.push(eq(businessDirectory.category, category));
+    }
+    if (region && region !== 'all') {
+      conditions.push(ilike(businessDirectory.region, `%${region}%`));
+    }
+    if (q) {
+      const pattern = `%${q}%`;
+      const searchCond = or(
+        ilike(businessDirectory.name, pattern),
+        ilike(businessDirectory.summary, pattern),
+        ilike(businessDirectory.cityTown, pattern),
+        ilike(businessDirectory.address, pattern)
+      );
+      if (searchCond) conditions.push(searchCond);
+    }
+
+    const rows = await db
+      .select()
+      .from(businessDirectory)
+      .where(and(...conditions))
+      .orderBy(businessDirectory.isSponsored, desc(businessDirectory.id))
+      .limit(100);
+
+    res.json({
+      categories: BUSINESS_CATEGORIES,
+      businesses: rows,
+    });
+  } catch (error) {
+    console.error('Business marketplace list failed:', error);
+    res.status(500).json({ error: 'Failed to load business marketplace directory.' });
+  }
+});
+
+app.get('/api/businesses/:slug', async (req, res) => {
+  try {
+    await ensureBusinessMarketplaceSeed();
+    const [business] = await db
+      .select()
+      .from(businessDirectory)
+      .where(eq(businessDirectory.slug, req.params.slug))
+      .limit(1);
+
+    if (!business) {
+      return res.status(404).json({ error: 'Business profile not found.' });
+    }
+
+    const bookings = await db
+      .select()
+      .from(businessBookings)
+      .where(eq(businessBookings.businessId, business.id))
+      .orderBy(desc(businessBookings.createdAt))
+      .limit(10);
+
+    res.json({ business, bookings });
+  } catch (error) {
+    console.error('Business detail failed:', error);
+    res.status(500).json({ error: 'Failed to load business profile.' });
+  }
+});
+
+const registerBusinessSchema = z.object({
+  name: z.string().min(3).max(160),
+  category: z.string().min(2).max(80),
+  region: z.string().min(2).max(100),
+  zone: z.string().max(100).optional().nullable(),
+  woreda: z.string().max(100).optional().nullable(),
+  cityTown: z.string().min(2).max(100),
+  address: z.string().min(5).max(250),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+  summary: z.string().min(15).max(400),
+  description: z.string().min(30).max(3000),
+  servicesOffered: z.array(z.string()).default([]),
+  contactPhone: z.string().min(7).max(50),
+  contactEmail: z.string().email().optional().nullable(),
+  websiteUrl: z.union([z.literal(''), z.string().url()]).optional().nullable(),
+  verificationTier: z.enum(['self_submitted', 'source_discovered', 'identity_verified', 'service_verified']).default('self_submitted'),
+});
+
+app.post('/api/businesses', optionalAuth, async (req: AuthRequest, res) => {
+  const parsed = registerBusinessSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid business registration payload.' });
+  }
+
+  try {
+    await ensureBusinessMarketplaceSeed();
+    const data = parsed.data;
+    const slug = `${slugify(data.name)}-${slugify(data.cityTown)}`;
+    const [created] = await db
+      .insert(businessDirectory)
+      .values({
+        slug,
+        name: sanitizeUntrustedText(data.name, 160),
+        category: data.category,
+        region: sanitizeUntrustedText(data.region, 100),
+        zone: data.zone ? sanitizeUntrustedText(data.zone, 100) : null,
+        woreda: data.woreda ? sanitizeUntrustedText(data.woreda, 100) : null,
+        cityTown: sanitizeUntrustedText(data.cityTown, 100),
+        address: sanitizeUntrustedText(data.address, 250),
+        latitude: data.latitude,
+        longitude: data.longitude,
+        summary: sanitizeUntrustedText(data.summary, 400),
+        description: sanitizeUntrustedText(data.description, 3000),
+        servicesOffered: data.servicesOffered,
+        contactPhone: sanitizeUntrustedText(data.contactPhone, 50),
+        contactEmail: data.contactEmail ? data.contactEmail.trim().toLowerCase() : null,
+        websiteUrl: data.websiteUrl && data.websiteUrl.trim() ? data.websiteUrl.trim() : null,
+        verificationTier: data.verificationTier,
+        verificationStatus: data.verificationTier === 'self_submitted' ? 'PUBLISHED' : 'VERIFIED',
+        ownerUid: req.dbUser?.uid || null,
+        lastVerifiedAt: new Date().toISOString().slice(0, 10),
+      })
+      .returning();
+
+    res.status(201).json({
+      business: created,
+      message: 'Business profile successfully registered in KAKU Business & Services Discovery Marketplace.',
+    });
+  } catch (error) {
+    console.error('Business registration failed:', error);
+    res.status(500).json({ error: 'Failed to register business (slug may already exist).' });
+  }
+});
+
+const businessInquirySchema = z.object({
+  customerName: z.string().min(2).max(120),
+  customerEmail: z.string().email().max(160),
+  customerPhone: z.string().min(7).max(50),
+  serviceRequested: z.string().min(3).max(200),
+  datesOrTimeline: z.string().min(2).max(100),
+  partySizeOrDetails: z.string().max(200).optional().nullable(),
+  specialRequests: z.string().max(500).optional().nullable(),
+});
+
+app.post('/api/businesses/:id/inquiry', rateLimit(10, 60 * 1000), async (req, res) => {
+  const businessId = Number(req.params.id);
+  if (!Number.isInteger(businessId) || businessId <= 0) {
+    return res.status(400).json({ error: 'Invalid business ID.' });
+  }
+
+  const parsed = businessInquirySchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid booking/inquiry payload.' });
+  }
+
+  try {
+    await ensureBusinessMarketplaceSeed();
+    const [biz] = await db.select().from(businessDirectory).where(eq(businessDirectory.id, businessId)).limit(1);
+    if (!biz) {
+      return res.status(404).json({ error: 'Business profile not found.' });
+    }
+
+    const data = parsed.data;
+    const [booking] = await db
+      .insert(businessBookings)
+      .values({
+        businessId,
+        customerName: sanitizeUntrustedText(data.customerName, 120),
+        customerEmail: data.customerEmail.trim().toLowerCase(),
+        customerPhone: sanitizeUntrustedText(data.customerPhone, 50),
+        serviceRequested: sanitizeUntrustedText(data.serviceRequested, 200),
+        datesOrTimeline: sanitizeUntrustedText(data.datesOrTimeline, 100),
+        partySizeOrDetails: data.partySizeOrDetails ? sanitizeUntrustedText(data.partySizeOrDetails, 200) : null,
+        specialRequests: data.specialRequests ? sanitizeUntrustedText(data.specialRequests, 500) : null,
+        status: 'inquiry_sent',
+        confirmationSource: biz.verificationTier === 'identity_verified' || biz.verificationTier === 'service_verified' ? 'kaku_verified' : 'business_direct',
+      })
+      .returning();
+
+    res.status(201).json({
+      booking,
+      message: `Inquiry successfully routed to ${biz.name}. Confirmation type: ${booking.confirmationSource}.`,
+    });
+  } catch (error) {
+    console.error('Business inquiry failed:', error);
+    res.status(500).json({ error: 'Failed to submit business inquiry or booking request.' });
+  }
+});
+
+const aiBusinessSearchSchema = z.object({
+  prompt: z.string().min(3).max(500),
+});
+
+app.post('/api/businesses/ai-search', rateLimit(20, 60 * 1000), async (req, res) => {
+  const parsed = aiBusinessSearchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Please enter a valid discovery prompt between 3 and 500 characters.' });
+  }
+
+  try {
+    const result = await searchBusinessesWithAI(parsed.data.prompt);
+    res.json(result);
+  } catch (error) {
+    console.error('AI business search failed:', error);
+    res.status(500).json({ error: 'Failed to process AI business discovery query.' });
+  }
+});
+
+const aiResearchSchema = z.object({
+  question: z.string().min(3).max(1000),
+  language: z.enum(['en', 'am', 'om']).default('en'),
+  useWebGrounding: z.boolean().default(true),
+});
+
+app.post(
+  '/api/ai/research',
+  rateLimit(20, 60 * 1000),
+  optionalAuth,
+  async (req: AuthRequest, res) => {
+    const parsed = aiResearchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'Please enter a clear question between 3 and 1,000 characters.',
+      });
+    }
+
+    try {
+      await ensureInitialSeed();
+      const started = Date.now();
+      const { question, language, useWebGrounding } = parsed.data;
+
+      // Enforce per-user daily quota when authenticated
+      if (req.dbUser) {
+        const today = new Date().toISOString().slice(0, 10);
+        const usedToday = req.dbUser.lastQueryDate === today ? req.dbUser.queriesUsedToday : 0;
+        if (usedToday >= req.dbUser.dailyQueryLimit) {
+          return res.status(429).json({
+            error: `Daily limit (${req.dbUser.dailyQueryLimit} queries) reached for tier ${req.dbUser.tier}.`,
+          });
+        }
+        await db
+          .update(users)
+          .set({
+            queriesUsedToday: usedToday + 1,
+            lastQueryDate: today,
+          })
+          .where(eq(users.id, req.dbUser.id));
+      }
+
+      const queryEmbedding = await aiProvider.generateEmbedding(question);
+      const graphRetrieval = await retrieveCrossDomainEvidence(question, queryEmbedding, 8);
+      const evidence = graphRetrieval.evidence;
+
+      const result = await aiProvider.researchEthiopia({
+        question,
+        language,
+        evidence,
+        useWebGrounding,
+        matchedEntities: graphRetrieval.matchedEntities,
+        graphRelationships: graphRetrieval.graphRelationships,
+        evidenceClassificationCounts: graphRetrieval.evidenceClassificationCounts,
+        coverageGaps: graphRetrieval.coverageGaps,
+      });
+
+      const latencyMs = Date.now() - started;
+
+      await db.insert(aiQueries).values({
+        userUid: req.dbUser?.uid || null,
+        language,
+        question: sanitizeUntrustedText(question, 500),
+        domainDetected: result.domainDetected,
+        citationsCount: result.citations.length,
+        usedWebGrounding: result.usedWebGrounding,
+        latencyMs,
+      });
+
+      res.json({
+        ...result,
+        latencyMs,
+        evidenceMatchedCount: evidence.length,
+      });
+    } catch (error) {
+      console.error('AI research failed:', error);
+      const status = error instanceof AiServiceError ? error.statusCode : 500;
+      const message =
+        error instanceof AiServiceError
+          ? error.message
+          : 'Unable to process AI research request right now.';
+      res.status(status).json({ error: message });
+    }
+  }
+);
+
+app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
+  res.json({ user: req.dbUser });
+});
+
+app.get(
+  '/api/admin/dashboard',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (_req: AuthRequest, res) => {
+    try {
+      await ensureInitialSeed();
+      const [allSources, jobs, pendingRecords, disputedRecords, allProjects, recentQueries, logs] =
+        await Promise.all([
+          db.select().from(sources).orderBy(desc(sources.reliabilityScore)),
+          db.select().from(ingestionJobs).orderBy(desc(ingestionJobs.startedAt)).limit(25),
+          db
+            .select()
+            .from(knowledgeRecords)
+            .where(eq(knowledgeRecords.reviewStatus, 'pending_review'))
+            .orderBy(desc(knowledgeRecords.collectedAt))
+            .limit(30),
+          db
+            .select()
+            .from(knowledgeRecords)
+            .where(eq(knowledgeRecords.verificationStatus, 'DISPUTED'))
+            .orderBy(desc(knowledgeRecords.collectedAt))
+            .limit(20),
+          db.select().from(nationalProjects),
+          db.select().from(aiQueries).orderBy(desc(aiQueries.createdAt)).limit(20),
+          db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(30),
+        ]);
+
+      res.json({
+        sources: allSources,
+        jobs,
+        pendingRecords,
+        disputedRecords,
+        projects: allProjects,
+        recentQueries,
+        auditLogs: logs,
+      });
+    } catch (error) {
+      console.error('Admin dashboard load failed:', error);
+      res.status(500).json({ error: 'Failed to load editorial administration console.' });
+    }
+  }
+);
+
+const createSourceSchema = z.object({
+  name: z.string().min(2).max(120),
+  domain: z.string().min(3).max(120),
+  feedUrl: z.string().url().refine(isSafeHttpUrl, 'Must be a valid public http/https URL'),
+  category: z.enum([
+    'official_ethiopian',
+    'independent_ethiopian',
+    'international_media',
+    'international_org',
+    'research_industry',
+  ]),
+  country: z.string().min(2).max(80),
+  language: z.string().min(2).max(10).default('en'),
+  publisher: z.string().min(2).max(120),
+  sourceType: z.enum(['api', 'rss', 'web_public', 'institutional_report']),
+  reliabilityScore: z.number().int().min(10).max(100).default(80),
+  integrationMethod: z.string().min(2).max(160),
+  accessNotes: z.string().min(2).max(300),
+  collectionFrequencyMinutes: z.number().int().min(15).max(10080).default(360),
+});
+
+app.post(
+  '/api/admin/sources',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const parsed = createSourceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid source payload' });
+    }
+
+    try {
+      const reliabilityTier =
+        parsed.data.reliabilityScore >= 90
+          ? 'official'
+          : parsed.data.reliabilityScore >= 80
+            ? 'high'
+            : 'moderate';
+
+      const [created] = await db
+        .insert(sources)
+        .values({
+          ...parsed.data,
+          reliabilityTier,
+          isActive: true,
+        })
+        .returning();
+
+      await recordAudit(req.dbUser, 'CREATE_SOURCE', 'source', String(created.id), {
+        domain: created.domain,
+      });
+
+      res.status(201).json({ source: created });
+    } catch (error) {
+      console.error('Failed to add source:', error);
+      res.status(500).json({ error: 'Unable to register source (domain may already exist).' });
+    }
+  }
+);
+
+app.patch(
+  '/api/admin/sources/:id',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid source ID.' });
+    }
+
+    const patchSchema = z.object({
+      isActive: z.boolean().optional(),
+      collectionFrequencyMinutes: z.number().int().min(15).max(10080).optional(),
+      reliabilityScore: z.number().int().min(10).max(100).optional(),
+    });
+    const parsed = patchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid update parameters.' });
+    }
+
+    try {
+      const [updated] = await db
+        .update(sources)
+        .set(parsed.data)
+        .where(eq(sources.id, id))
+        .returning();
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Source not found.' });
+      }
+      await recordAudit(req.dbUser, 'UPDATE_SOURCE', 'source', String(id), parsed.data);
+      res.json({ source: updated });
+    } catch (error) {
+      console.error('Update source failed:', error);
+      res.status(500).json({ error: 'Failed to update source.' });
+    }
+  }
+);
+
+app.post(
+  '/api/admin/sources/:id/collect',
+  rateLimit(10, 60 * 1000),
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid source ID.' });
+    }
+
+    try {
+      const job = await runSourceCollection(id, 'manual_sync');
+      await recordAudit(req.dbUser, 'RUN_SOURCE_COLLECTION', 'source', String(id), {
+        jobId: job.id,
+        status: job.status,
+        itemsInserted: job.itemsInserted,
+      });
+      res.json({ job });
+    } catch (error) {
+      console.error('Manual source collection error:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Collection execution failed.',
+      });
+    }
+  }
+);
+
+app.post(
+  '/api/admin/collect-all',
+  rateLimit(4, 60 * 1000),
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    try {
+      const activeSources = await db
+        .select()
+        .from(sources)
+        .where(eq(sources.isActive, true));
+
+      const jobs = [];
+      for (const src of activeSources) {
+        const job = await runSourceCollection(src.id, 'manual_sync');
+        jobs.push(job);
+      }
+
+      await recordAudit(req.dbUser, 'RUN_BATCH_COLLECTION', 'system', 'collector', {
+        sourcesProcessed: jobs.length,
+      });
+
+      res.json({ jobs });
+    } catch (error) {
+      console.error('Batch collection failed:', error);
+      res.status(500).json({ error: 'Batch collection failed.' });
+    }
+  }
+);
+
+// Scale-to-zero external cron endpoint (Cloud Scheduler / managed worker)
+app.post('/api/cron/collect', rateLimit(10, 60 * 1000), async (req, res) => {
+  const expectedSecret = process.env.KAKU_CRON_SECRET || '';
+  if (!expectedSecret) {
+    return res.status(503).json({
+      error: 'KAKU_CRON_SECRET is not configured on this server.',
+    });
+  }
+
+  const provided =
+    (typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'] : '') ||
+    (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '');
+
+  const expectedBuf = Buffer.from(expectedSecret);
+  const providedBuf = Buffer.from(provided);
+  const authorized =
+    expectedBuf.length === providedBuf.length &&
+    crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+  if (!authorized) {
+    return res.status(401).json({ error: 'Unauthorized cron trigger.' });
+  }
+
+  try {
+    await ensureInitialSeed();
+    const forceAll = req.query.force === 'true';
+    const jobs = forceAll
+      ? await (async () => {
+          const active = await db.select().from(sources).where(eq(sources.isActive, true));
+          const results = [];
+          for (const s of active) {
+            results.push(await runSourceCollection(s.id, 'cron_sync'));
+          }
+          return results;
+        })()
+      : await runDueSources('cron_sync');
+
+    res.json({
+      status: 'ok',
+      jobsExecuted: jobs.length,
+      completed: jobs.filter((j) => j.status === 'completed').length,
+      failed: jobs.filter((j) => j.status === 'failed').length,
+      jobs,
+    });
+  } catch (error) {
+    console.error('Cron collection failed:', error);
+    res.status(500).json({ error: 'Cron collection execution failed.' });
+  }
+});
+
+const verifyKnowledgeSchema = z.object({
+  verificationStatus: z.enum([
+    'VERIFIED',
+    'CORROBORATED',
+    'PUBLISHED',
+    'PENDING',
+    'DISPUTED',
+    'OUTDATED',
+    'UNVERIFIED',
+  ]),
+  reviewStatus: z.enum(['draft', 'pending_review', 'published', 'archived']),
+});
+
+app.patch(
+  '/api/admin/knowledge/:id/verify',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid record ID.' });
+    }
+    const parsed = verifyKnowledgeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid verification status payload.' });
+    }
+
+    try {
+      const [updated] = await db
+        .update(knowledgeRecords)
+        .set({
+          verificationStatus: parsed.data.verificationStatus,
+          reviewStatus: parsed.data.reviewStatus,
+          verifiedAt: parsed.data.verificationStatus === 'VERIFIED' ? new Date() : null,
+          updatedAt: new Date(),
+        })
+        .where(eq(knowledgeRecords.id, id))
+        .returning();
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Knowledge record not found.' });
+      }
+
+      await recordAudit(req.dbUser, 'VERIFY_KNOWLEDGE', 'knowledge_record', String(id), parsed.data);
+      res.json({ record: updated });
+    } catch (error) {
+      console.error('Verify knowledge failed:', error);
+      res.status(500).json({ error: 'Failed to update knowledge verification.' });
+    }
+  }
+);
+
+const createKnowledgeSchema = z.object({
+  title: z.string().min(5).max(240),
+  summary: z.string().min(20).max(600),
+  content: z.string().min(40).max(5000),
+  domain: z.enum([
+    'discovery',
+    'economy',
+    'business',
+    'investment',
+    'tourism',
+    'education',
+    'health',
+    'living',
+    'news',
+    'infrastructure',
+    'government',
+    'agriculture',
+  ]),
+  recordType: z.enum(['briefing', 'news', 'analysis', 'official_announcement', 'dataset', 'guide']),
+  verificationStatus: z.enum(['VERIFIED', 'CORROBORATED', 'PUBLISHED', 'PENDING', 'DISPUTED']),
+  region: z.string().min(2).max(100).default('National'),
+  sourceName: z.string().min(2).max(160),
+  sourceUrl: z.string().url().refine(isSafeHttpUrl, 'Must be a valid public URL'),
+  publishedAt: z.string().min(4).max(32),
+});
+
+app.post(
+  '/api/admin/knowledge',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const parsed = createKnowledgeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid record data' });
+    }
+
+    try {
+      const hash = sha256(`${parsed.data.title}|${parsed.data.sourceUrl}`);
+      const slug = `${slugify(parsed.data.title)}-${hash.slice(0, 6)}`;
+
+      const [created] = await db
+        .insert(knowledgeRecords)
+        .values({
+          ...parsed.data,
+          slug,
+          contentHash: hash,
+          reviewStatus: 'published',
+          dataOrigin: 'editorial_curated',
+          isSeedData: false,
+          language: 'en',
+          verifiedAt: parsed.data.verificationStatus === 'VERIFIED' ? new Date() : null,
+        })
+        .returning();
+
+      await recordAudit(req.dbUser, 'CREATE_KNOWLEDGE', 'knowledge_record', String(created.id), {
+        title: created.title,
+      });
+
+      res.status(201).json({ record: created });
+    } catch (error) {
+      console.error('Create knowledge record failed:', error);
+      res.status(500).json({ error: 'Failed to publish knowledge record.' });
+    }
+  }
+);
+
+const updateProjectSchema = z.object({
+  status: z.enum([
+    'Proposed',
+    'Announced',
+    'Planned',
+    'Under review',
+    'Approved',
+    'Financing secured',
+    'Procurement',
+    'Construction started',
+    'Under construction',
+    'Delayed',
+    'Suspended',
+    'Completed',
+    'Operational',
+    'Cancelled',
+    'Unknown or disputed',
+  ]),
+  verificationStatus: z.enum(['VERIFIED', 'CORROBORATED', 'PUBLISHED', 'PENDING', 'DISPUTED']),
+  completionSummary: z.string().max(1000).optional(),
+  disputeNotes: z.string().max(1000).nullable().optional(),
+  targets: z.string().max(1000).nullable().optional(),
+  reportedOutcomes: z.string().max(1000).nullable().optional(),
+  verifiedResults: z.string().max(1000).nullable().optional(),
+  policyAlignment: z.string().max(500).nullable().optional(),
+  changeReason: z.string().max(500).optional(),
+  sourceUrl: z
+    .union([
+      z.literal(''),
+      z.string().url().refine(isSafeHttpUrl, 'Must be a valid public http/https URL'),
+    ])
+    .nullable()
+    .optional(),
+});
+
+app.patch(
+  '/api/admin/projects/:id',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid project ID.' });
+    }
+
+    const parsed = updateProjectSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid project update payload.' });
+    }
+
+    try {
+      const result = await updateObservatoryProjectWithHistory(
+        id,
+        {
+          ...parsed.data,
+          sourceUrl: parsed.data.sourceUrl && parsed.data.sourceUrl.trim() ? parsed.data.sourceUrl.trim() : null,
+        },
+        req.dbUser?.email || 'editor'
+      );
+
+      if (!result) {
+        return res.status(404).json({ error: 'Project not found.' });
+      }
+
+      await recordAudit(req.dbUser, 'UPDATE_PROJECT', 'national_project', String(id), parsed.data);
+      res.json({ project: result.project, historyEntry: result.historyEntry });
+    } catch (error) {
+      console.error('Update project failed:', error);
+      res.status(500).json({ error: 'Failed to update project status.' });
+    }
+  }
+);
+
+app.get(
+  '/api/admin/users',
+  requireAuth,
+  requireRole(['admin']),
+  async (_req: AuthRequest, res) => {
+    try {
+      const allUsers = await db.select().from(users).orderBy(desc(users.createdAt));
+      res.json({ users: allUsers });
+    } catch (error) {
+      console.error('Failed to list users:', error);
+      res.status(500).json({ error: 'Failed to retrieve users.' });
+    }
+  }
+);
+
+app.patch(
+  '/api/admin/users/:id',
+  requireAuth,
+  requireRole(['admin']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid user ID.' });
+    }
+
+    const schema = z.object({
+      role: z.enum(['public', 'analyst', 'editor', 'admin']).optional(),
+      tier: z
+        .enum([
+          'KAKU_PUBLIC',
+          'KAKU_PRO',
+          'KAKU_BUSINESS',
+          'KAKU_TRADE',
+          'KAKU_INVESTMENT',
+          'KAKU_ENTERPRISE',
+        ])
+        .optional(),
+      dailyQueryLimit: z.number().int().min(5).max(10000).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid user update payload.' });
+    }
+    if (req.dbUser && req.dbUser.id === id && parsed.data.role && parsed.data.role !== 'admin') {
+      return res.status(400).json({ error: 'Administrators cannot remove their own admin role.' });
+    }
+
+    try {
+      const [updated] = await db
+        .update(users)
+        .set(parsed.data)
+        .where(eq(users.id, id))
+        .returning();
+
+      if (!updated) {
+        return res.status(404).json({ error: 'User not found.' });
+      }
+
+      await recordAudit(req.dbUser, 'UPDATE_USER_ACCESS', 'user', String(id), parsed.data);
+      res.json({ user: updated });
+    } catch (error) {
+      console.error('Update user failed:', error);
+      res.status(500).json({ error: 'Failed to update user permissions.' });
+    }
+  }
+);
+
+const reviewClaimSchema = z.object({
+  confidenceStatus: z.enum([
+    'VERIFIED',
+    'CORROBORATED',
+    'PUBLISHED',
+    'PENDING',
+    'DISPUTED',
+    'OUTDATED',
+    'UNVERIFIED',
+  ]),
+  reviewNotes: z.string().min(4).max(500),
+});
+
+app.patch(
+  '/api/admin/claims/:id/review',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid claim ID.' });
+    }
+    const parsed = reviewClaimSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid claim review payload.' });
+    }
+    try {
+      const [existing] = await db.select().from(claimEvidence).where(eq(claimEvidence.id, id)).limit(1);
+      if (!existing) {
+        return res.status(404).json({ error: 'Claim evidence item not found.' });
+      }
+      const nextHistory = [
+        ...(Array.isArray(existing.verificationHistory) ? existing.verificationHistory : []),
+        {
+          status: parsed.data.confidenceStatus,
+          reviewedBy: req.dbUser?.email || 'editor',
+          note: parsed.data.reviewNotes,
+          date: new Date().toISOString().slice(0, 10),
+        },
+      ];
+      const [updated] = await db
+        .update(claimEvidence)
+        .set({
+          confidenceStatus: parsed.data.confidenceStatus,
+          humanReviewedBy: req.dbUser?.email || 'editor',
+          reviewNotes: parsed.data.reviewNotes,
+          verifiedDate: new Date().toISOString().slice(0, 10),
+          verificationHistory: nextHistory,
+        })
+        .where(eq(claimEvidence.id, id))
+        .returning();
+
+      await recordAudit(req.dbUser, 'REVIEW_CLAIM', 'claim_evidence', String(id), parsed.data);
+      res.json({ claim: updated });
+    } catch (error) {
+      console.error('Claim review failed:', error);
+      res.status(500).json({ error: 'Failed to record claim editorial review.' });
+    }
+  }
+);
+
+const createCommercialListingSchema = z.object({
+  name: z.string().min(3).max(160),
+  listingType: z.enum([
+    'business_directory',
+    'exporter_supplier',
+    'research_report',
+    'dataset_api',
+    'sponsored_placement',
+  ]),
+  tierRequired: z.enum([
+    'KAKU_PUBLIC',
+    'KAKU_PRO',
+    'KAKU_BUSINESS',
+    'KAKU_TRADE',
+    'KAKU_INVESTMENT',
+    'KAKU_ENTERPRISE',
+  ]),
+  sector: z.string().min(2).max(100),
+  region: z.string().min(2).max(100),
+  summary: z.string().min(10).max(500),
+  websiteUrl: z.string().url().refine(isSafeHttpUrl, 'Must be a valid public URL').optional(),
+  isSponsored: z.boolean().default(false),
+  disclosureLabel: z.string().min(4).max(160).optional(),
+});
+
+app.post(
+  '/api/admin/commercial/listings',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const parsed = createCommercialListingSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid listing payload.' });
+    }
+    try {
+      const slug = `${slugify(parsed.data.name)}-${sha256(parsed.data.name).slice(0, 6)}`;
+      const disclosureLabel =
+        parsed.data.disclosureLabel ||
+        (parsed.data.isSponsored
+          ? 'Sponsored Placement · Strictly isolated from KAKU factual rankings'
+          : 'Verified Commercial Directory Entry');
+      const [created] = await db
+        .insert(commercialListings)
+        .values({
+          ...parsed.data,
+          slug,
+          disclosureLabel,
+          status: 'active',
+        })
+        .returning();
+      await recordAudit(req.dbUser, 'CREATE_COMMERCIAL_LISTING', 'commercial_listing', String(created.id), {
+        listingType: created.listingType,
+        isSponsored: created.isSponsored,
+      });
+      res.status(201).json({ listing: created });
+    } catch (error) {
+      console.error('Create commercial listing failed:', error);
+      res.status(500).json({ error: 'Failed to create commercial listing.' });
+    }
+  }
+);
+
+app.get(
+  '/api/admin/submissions',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (_req: AuthRequest, res) => {
+    try {
+      const items = await db
+        .select()
+        .from(communitySubmissions)
+        .orderBy(desc(communitySubmissions.createdAt))
+        .limit(100);
+      res.json({ submissions: items });
+    } catch (error) {
+      console.error('Admin submissions load failed:', error);
+      res.status(500).json({ error: 'Failed to load community submissions queue.' });
+    }
+  }
+);
+
+const reviewSubmissionSchema = z.object({
+  status: z.enum(['pending_review', 'approved', 'rejected']),
+  reviewerNotes: z.string().max(500).optional().nullable(),
+});
+
+app.patch(
+  '/api/admin/submissions/:id',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid submission ID.' });
+    }
+    const parsed = reviewSubmissionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid submission review payload.' });
+    }
+
+    try {
+      const [updated] = await db
+        .update(communitySubmissions)
+        .set({
+          status: parsed.data.status,
+          reviewerNotes: parsed.data.reviewerNotes
+            ? sanitizeUntrustedText(parsed.data.reviewerNotes, 500)
+            : null,
+          reviewedBy: req.dbUser?.email || 'editor',
+          reviewedAt: new Date(),
+        })
+        .where(eq(communitySubmissions.id, id))
+        .returning();
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Submission not found.' });
+      }
+
+      await recordAudit(req.dbUser, 'REVIEW_SUBMISSION', 'community_submission', String(id), {
+        status: parsed.data.status,
+      });
+
+      res.json({ submission: updated });
+    } catch (error) {
+      console.error('Review submission failed:', error);
+      res.status(500).json({ error: 'Failed to update submission status.' });
+    }
+  }
+);
+
+app.post(
+  '/api/admin/qa/run-evaluation',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    try {
+      await ensureInitialSeed();
+      const results = [];
+      for (const question of BENCHMARK_QUESTIONS) {
+        const evidence = await retrieveEthiopianEvidence(question, null, 4);
+        results.push({
+          question,
+          matchedCount: evidence.length,
+          topSources: evidence.map((e) => ({
+            title: e.title,
+            sourceName: e.sourceName,
+            verificationStatus: e.verificationStatus,
+            publishedAt: e.publishedAt,
+          })),
+          passedRetrieval: evidence.length > 0,
+        });
+      }
+
+      const passCount = results.filter((r) => r.passedRetrieval).length;
+      await recordAudit(req.dbUser, 'RUN_QA_EVALUATION', 'system', 'rag_benchmark', {
+        passed: passCount,
+        total: results.length,
+      });
+
+      res.json({
+        passed: passCount,
+        total: results.length,
+        results,
+      });
+    } catch (error) {
+      console.error('QA evaluation failed:', error);
+      res.status(500).json({ error: 'Failed to execute QA benchmark.' });
+    }
+  }
+);
+
+app.get('/api/competitive-matrix', (_req, res) => {
+  try {
+    res.json({ matrix: getCompetitiveCapabilityMatrix() });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to load competitive matrix.' });
+  }
+});
+
+app.get('/api/market-intelligence', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region.trim() : undefined;
+    const prices = await getMarketIntelligencePrices({ category, region });
+    res.json({
+      prices,
+      nationalAverageWarning:
+        'Single-market, corridor, and distributor-quoted entries carry explicit collectionMethod, sampleSize, and priceScope metadata and MUST NOT be interpreted as official national averages.',
+    });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to load market intelligence prices.' });
+  }
+});
+
+app.get('/api/opportunity-radar', async (_req, res) => {
+  try {
+    const leads = await getOpportunityRadarLeads();
+    res.json({ leads });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to load opportunity radar leads.' });
+  }
+});
+
+app.get('/api/rfqs', async (_req, res) => {
+  try {
+    const rfqs = await getRfqs();
+    res.json({ rfqs });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to load RFQs.' });
+  }
+});
+
+const createRfqSchema = z.object({
+  buyerName: z.string().min(2).max(100),
+  buyerEmail: z.string().email(),
+  buyerPhone: z.string().min(7).max(30),
+  category: z.string().min(2).max(100),
+  title: z.string().min(3).max(160),
+  requirements: z.string().min(10).max(1000),
+  specifications: z.record(z.string(), z.any()).optional(),
+  budget: z.string().max(100).optional(),
+  deliveryLocation: z.string().min(2).max(100),
+  deadline: z.string().min(4).max(50),
+});
+
+app.post('/api/rfqs', async (req, res) => {
+  const parsed = createRfqSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid RFQ payload.' });
+  }
+  try {
+    const created = await createRfq(parsed.data);
+    res.status(201).json({ rfq: created });
+  } catch (error) {
+    console.error('Create RFQ failed:', error);
+    res.status(500).json({ error: 'Failed to submit RFQ.' });
+  }
+});
+
+const addQuoteSchema = z.object({
+  supplierId: z.number().int().positive(),
+  supplierName: z.string().min(2).max(160),
+  price: z.string().min(1).max(100),
+  quantity: z.string().min(1).max(100),
+  specifications: z.string().min(2).max(500),
+  deliveryTerms: z.string().min(2).max(200),
+  warranty: z.string().min(2).max(100),
+  validityPeriod: z.string().min(2).max(100),
+  verificationStatus: z.string().min(2).max(50),
+});
+
+app.post('/api/rfqs/:id/quote', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid RFQ ID.' });
+  }
+  const parsed = addQuoteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid quotation payload.' });
+  }
+  try {
+    const updated = await addQuotationToRfq(id, parsed.data);
+    res.json({ rfq: updated });
+  } catch (error) {
+    console.error('Add quotation failed:', error);
+    res.status(500).json({ error: 'Failed to submit quotation.' });
+  }
+});
+
+app.get('/api/businesses/:id/verification', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid business ID.' });
+  }
+  try {
+    const verification = await getBusinessVerification(id);
+    res.json({ verification });
+  } catch (error) {
+    console.error('Get business verification failed:', error);
+    res.status(500).json({ error: 'Failed to load business verification record.' });
+  }
+});
+
+// 10 Verification Dimensions
+app.get('/api/businesses/:id/dimensions', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid business ID.' });
+  }
+  try {
+    const dimensions = await getBusinessVerificationDimensions(id);
+    res.json({ dimensions });
+  } catch (error) {
+    console.error('Get verification dimensions failed:', error);
+    res.status(500).json({ error: 'Failed to load verification dimensions.' });
+  }
+});
+
+app.patch(
+  '/api/admin/verification-items/:id',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid verification item ID.' });
+    }
+    const updateSchema = z.object({
+      status: z.enum([
+        'not_submitted',
+        'submitted',
+        'under_review',
+        'verified',
+        'rejected',
+        'expired',
+        'suspended',
+        'requires_revalidation',
+      ]),
+      reviewNotes: z.string().max(500).optional(),
+      expirationDate: z.string().optional(),
+    });
+    const parsed = updateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload.' });
+    }
+    try {
+      const updated = await updateVerificationDimensionItem(id, {
+        status: parsed.data.status,
+        reviewNotes: parsed.data.reviewNotes,
+        reviewedBy: req.dbUser?.email || 'editor',
+        expirationDate: parsed.data.expirationDate,
+      });
+      await recordAudit(req.dbUser, 'UPDATE_VERIFICATION_DIMENSION', 'verification_item', String(id), parsed.data);
+      res.json({ item: updated });
+    } catch (error) {
+      console.error('Update verification item failed:', error);
+      res.status(500).json({ error: 'Failed to update verification dimension.' });
+    }
+  }
+);
+
+// Fraud & Safety Endpoints
+const fraudReportSchema = z.object({
+  targetType: z.enum(['business', 'review', 'quotation', 'claim']),
+  targetId: z.string().min(1),
+  reportType: z.enum(['duplicate_listing', 'suspicious_listing', 'fake_review', 'impersonation', 'customer_complaint']),
+  reporterEmail: z.string().email(),
+  reporterPhone: z.string().max(30).optional(),
+  description: z.string().min(10).max(1000),
+  evidenceUrl: z.string().url().optional(),
+});
+
+app.post('/api/fraud-reports', async (req, res) => {
+  const parsed = fraudReportSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid fraud report payload.' });
+  }
+  try {
+    const report = await submitFraudReport(parsed.data);
+    res.status(201).json({ report });
+  } catch (error) {
+    console.error('Submit fraud report failed:', error);
+    res.status(500).json({ error: 'Failed to submit safety report.' });
+  }
+});
+
+app.get(
+  '/api/admin/fraud-reports',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (_req: AuthRequest, res) => {
+    try {
+      const reports = await getFraudReports();
+      res.json({ reports });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to load safety reports.' });
+    }
+  }
+);
+
+app.patch(
+  '/api/admin/fraud-reports/:id',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid fraud report ID.' });
+    }
+    const resolveSchema = z.object({
+      status: z.enum(['under_investigation', 'action_taken', 'dismissed']),
+      moderatorNotes: z.string().min(5).max(500),
+    });
+    const parsed = resolveSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid payload.' });
+    }
+    try {
+      const updated = await resolveFraudReport(id, {
+        ...parsed.data,
+        reviewedBy: req.dbUser?.email || 'editor',
+      });
+      await recordAudit(req.dbUser, 'RESOLVE_FRAUD_REPORT', 'fraud_report', String(id), parsed.data);
+      res.json({ report: updated });
+    } catch (error) {
+      console.error('Resolve fraud report failed:', error);
+      res.status(500).json({ error: 'Failed to resolve safety report.' });
+    }
+  }
+);
+
+// Business Appeals Endpoints
+const appealSchema = z.object({
+  businessId: z.number().int().positive(),
+  appealReason: z.string().min(5).max(200),
+  justification: z.string().min(10).max(1000),
+  evidenceFiles: z.array(z.string()).optional(),
+});
+
+app.post('/api/business-appeals', async (req, res) => {
+  const parsed = appealSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid appeal payload.' });
+  }
+  try {
+    const appeal = await submitBusinessAppeal(parsed.data);
+    res.status(201).json({ appeal });
+  } catch (error) {
+    console.error('Submit appeal failed:', error);
+    res.status(500).json({ error: 'Failed to submit business appeal.' });
+  }
+});
+
+app.get(
+  '/api/admin/business-appeals',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (_req: AuthRequest, res) => {
+    try {
+      const appeals = await getBusinessAppeals();
+      res.json({ appeals });
+    } catch (error) {
+      res.status(500).json({ error: 'Failed to load business appeals.' });
+    }
+  }
+);
+
+app.patch(
+  '/api/admin/business-appeals/:id',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid appeal ID.' });
+    }
+    const decisionSchema = z.object({
+      status: z.enum(['approved', 'rejected']),
+      reviewerNotes: z.string().min(5).max(500),
+    });
+    const parsed = decisionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid payload.' });
+    }
+    try {
+      const updated = await resolveBusinessAppeal(id, {
+        ...parsed.data,
+        reviewedBy: req.dbUser?.email || 'editor',
+      });
+      await recordAudit(req.dbUser, 'RESOLVE_BUSINESS_APPEAL', 'business_appeal', String(id), parsed.data);
+      res.json({ appeal: updated });
+    } catch (error) {
+      console.error('Resolve appeal failed:', error);
+      res.status(500).json({ error: 'Failed to resolve appeal.' });
+    }
+  }
+);
+
+// Duplicate business check
+app.get('/api/businesses/check-duplicate', async (req, res) => {
+  const name = String(req.query.name || '');
+  const phone = String(req.query.phone || '');
+  const city = String(req.query.city || '');
+  if (!name && !phone) {
+    return res.status(400).json({ error: 'Specify name or phone to check duplicate.' });
+  }
+  try {
+    const matches = await detectDuplicateBusinesses(name, phone, city);
+    res.json({ duplicatesFound: matches.length > 0, matches });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to check duplicates.' });
+  }
+});
+
+// Business Copilot Workspace
+app.get('/api/businesses/:id/workspace', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid business ID.' });
+  }
+  try {
+    const data = await getBusinessWorkspaceData(id);
+    res.json(data);
+  } catch (error) {
+    console.error('Load workspace failed:', error);
+    res.status(500).json({ error: 'Failed to load Business Copilot workspace.' });
+  }
+});
+
+const createLeadSchema = z.object({
+  contactName: z.string().min(2).max(100),
+  contactEmail: z.string().email(),
+  contactPhone: z.string().min(7).max(30),
+  serviceRequested: z.string().min(2).max(200),
+  stage: z.enum(['new_lead', 'contacted', 'negotiation', 'won', 'lost']).optional(),
+  estimatedValue: z.string().max(100).optional(),
+  notes: z.string().max(500).optional(),
+});
+
+app.post('/api/businesses/:id/leads', async (req, res) => {
+  const businessId = Number(req.params.id);
+  if (!Number.isInteger(businessId) || businessId <= 0) {
+    return res.status(400).json({ error: 'Invalid business ID.' });
+  }
+  const parsed = createLeadSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid lead payload.' });
+  }
+  try {
+    const lead = await createBusinessLead({ businessId, ...parsed.data });
+    res.status(201).json({ lead });
+  } catch (error) {
+    console.error('Create lead failed:', error);
+    res.status(500).json({ error: 'Failed to create business lead.' });
+  }
+});
+
+app.patch('/api/business-leads/:id/stage', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid lead ID.' });
+  }
+  const stageSchema = z.object({
+    stage: z.enum(['new_lead', 'contacted', 'negotiation', 'won', 'lost']),
+    note: z.string().max(300).optional(),
+    actor: z.string().max(100).default('staff'),
+  });
+  const parsed = stageSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid stage payload.' });
+  }
+  try {
+    const updated = await updateLeadStage(id, parsed.data.stage, parsed.data.note || '', parsed.data.actor);
+    res.json({ lead: updated });
+  } catch (error) {
+    console.error('Update lead stage failed:', error);
+    res.status(500).json({ error: 'Failed to update lead stage.' });
+  }
+});
+
+// Travel Companion Endpoints
+const travelRequestSchema = z.object({
+  days: z.number().int().min(1).max(30),
+  profile: z.enum(['culture_nature', 'adventure', 'heritage', 'business_leisure']),
+  regionsOfInterest: z.array(z.string()).optional(),
+  preferredActivities: z.array(z.string()).optional(),
+});
+
+app.post('/api/travel/itinerary', async (req, res) => {
+  const parsed = travelRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid itinerary request.' });
+  }
+  try {
+    const itinerary = await generateTravelItinerary(parsed.data);
+    res.json(itinerary);
+  } catch (error) {
+    console.error('Generate itinerary failed:', error);
+    res.status(500).json({ error: 'Failed to generate travel itinerary.' });
+  }
+});
+
+app.get('/api/travel/destinations', async (_req, res) => {
+  try {
+    const data = await getTravelDestinationsWithBusinesses();
+    res.json(data);
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to load destinations.' });
+  }
+});
+
+// Open Knowledge Contribution Network Endpoints
+const contributionSchema = z.object({
+  submissionType: z.enum([
+    'research_paper',
+    'regional_public_data',
+    'destination_update',
+    'cultural_heritage',
+    'business_profile_claim',
+  ]),
+  domain: z.string().min(2).max(100),
+  region: z.string().min(2).max(100),
+  title: z.string().min(3).max(200),
+  organizationName: z.string().max(160).optional(),
+  summary: z.string().min(10).max(1500),
+  sourceUrl: z.string().url().optional(),
+  submitterName: z.string().min(2).max(100),
+  submitterEmail: z.string().email(),
+  contributorRole: z.string().max(100).optional(),
+  contentRightsNotice: z.string().max(500).optional(),
+});
+
+app.post('/api/knowledge-contributions', async (req, res) => {
+  const parsed = contributionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid contribution payload.' });
+  }
+  try {
+    const item = await submitKnowledgeContribution(parsed.data);
+    res.status(201).json({ contribution: item });
+  } catch (error) {
+    console.error('Submit contribution failed:', error);
+    res.status(500).json({ error: 'Failed to record contribution.' });
+  }
+});
+
+app.get('/api/knowledge-contributions', async (req, res) => {
+  const status = req.query.status ? String(req.query.status) : undefined;
+  try {
+    const contributions = await getKnowledgeContributions(status);
+    res.json({ contributions });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to load knowledge contributions.' });
+  }
+});
+
+app.patch(
+  '/api/admin/knowledge-contributions/:id',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid contribution ID.' });
+    }
+    const reviewSchema = z.object({
+      status: z.enum(['approved', 'rejected']),
+      reviewerNotes: z.string().min(5).max(500),
+    });
+    const parsed = reviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid review payload.' });
+    }
+    try {
+      const updated = await reviewKnowledgeContribution(id, {
+        ...parsed.data,
+        reviewedBy: req.dbUser?.email || 'editor',
+      });
+      await recordAudit(req.dbUser, 'REVIEW_KNOWLEDGE_CONTRIBUTION', 'knowledge_contribution', String(id), parsed.data);
+      res.json({ contribution: updated });
+    } catch (error) {
+      console.error('Review contribution failed:', error);
+      res.status(500).json({ error: 'Failed to update contribution status.' });
+    }
+  }
+);
+
+// Regional Coverage & Payment Strategy Endpoints
+app.get('/api/coverage/analytics', async (_req, res) => {
+  try {
+    const analytics = await getRegionalCoverageAnalytics();
+    res.json({ analytics });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to compute coverage analytics.' });
+  }
+});
+
+app.get('/api/coverage/payment-providers', (_req, res) => {
+  try {
+    res.json({
+      providers: getEthiopianPaymentProvidersAnalysis(),
+      offlineSchema: getOfflineOnboardingSchema(),
+    });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to load payment analysis.' });
+  }
+});
+
+// --- Phase 3D: National Memory, Coverage, Cities, National Assets & International Benchmarking ---
+
+app.get('/api/memory', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const domain = typeof req.query.domain === 'string' ? req.query.domain.trim() : undefined;
+    const classification = typeof req.query.classification === 'string' ? req.query.classification.trim() : undefined;
+    const implementationStatus =
+      typeof req.query.implementationStatus === 'string' ? req.query.implementationStatus.trim() : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region.trim() : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const data = await queryNationalMemory({ domain, classification, implementationStatus, region, q });
+    res.json(data);
+  } catch (error) {
+    console.error('National Memory query failed:', error);
+    res.status(500).json({ error: 'Failed to load National Memory timeline.' });
+  }
+});
+
+app.get('/api/memory/:id/history', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid memory record ID.' });
+  }
+  try {
+    await ensureInitialSeed();
+    const detail = await getNationalMemoryRecordWithHistory(id);
+    if (!detail) {
+      return res.status(404).json({ error: 'National Memory record not found.' });
+    }
+    res.json(detail);
+  } catch (error) {
+    console.error('National Memory history failed:', error);
+    res.status(500).json({ error: 'Failed to load National Memory record history.' });
+  }
+});
+
+const createMemorySchema = z.object({
+  title: z.string().min(5).max(240),
+  summary: z.string().min(10).max(600),
+  content: z.string().min(15).max(5000),
+  domain: z.string().min(2).max(80),
+  recordType: z.enum(['briefing', 'news', 'analysis', 'official_announcement', 'dataset', 'guide']),
+  verificationStatus: z.enum(['VERIFIED', 'CORROBORATED', 'PUBLISHED', 'PENDING', 'DISPUTED', 'UNVERIFIED']),
+  evidenceClassification: z
+    .enum(['verified_fact', 'official_announcement', 'reported_information', 'estimate', 'analysis', 'forecast', 'unverified_claim'])
+    .optional(),
+  implementationStatus: z
+    .enum(['announced', 'enacted', 'under_implementation', 'completed', 'planned', 'disputed', 'not_applicable'])
+    .optional(),
+  region: z.string().min(2).max(100).default('National'),
+  issuingInstitution: z.string().max(160).optional(),
+  sourceName: z.string().min(2).max(160),
+  sourceUrl: z.string().url().refine(isSafeHttpUrl, 'Must be a valid public http/https URL'),
+  publishedAt: z.string().min(4).max(30),
+  eventDate: z.string().min(4).max(30).optional(),
+});
+
+app.post(
+  '/api/admin/memory',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const parsed = createMemorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid memory record payload.' });
+    }
+    try {
+      const result = await createNationalMemoryRecord({
+        ...parsed.data,
+        actorEmail: req.dbUser?.email || 'editor',
+      });
+      await recordAudit(req.dbUser, 'CREATE_NATIONAL_MEMORY_RECORD', 'knowledge_record', String(result.record.id), {
+        duplicateDetected: result.duplicateDetected,
+        classification: result.record.evidenceClassification,
+      });
+      res.status(result.duplicateDetected ? 200 : 201).json(result);
+    } catch (error) {
+      console.error('Create National Memory record failed:', error);
+      res.status(500).json({ error: 'Failed to store National Memory record.' });
+    }
+  }
+);
+
+const reviseMemorySchema = z.object({
+  title: z.string().min(5).max(240).optional(),
+  summary: z.string().min(10).max(600).optional(),
+  content: z.string().min(15).max(5000).optional(),
+  verificationStatus: z.enum(['VERIFIED', 'CORROBORATED', 'PUBLISHED', 'PENDING', 'DISPUTED', 'OUTDATED', 'UNVERIFIED']).optional(),
+  evidenceClassification: z
+    .enum(['verified_fact', 'official_announcement', 'reported_information', 'estimate', 'analysis', 'forecast', 'unverified_claim'])
+    .optional(),
+  implementationStatus: z
+    .enum(['announced', 'enacted', 'under_implementation', 'completed', 'planned', 'disputed', 'not_applicable'])
+    .optional(),
+  eventDate: z.string().min(4).max(30).optional(),
+  publishedAt: z.string().min(4).max(30).optional(),
+  changeType: z.enum(['editorial_correction', 'status_update', 'source_corroboration', 'retraction']),
+  changeReason: z.string().min(5).max(500),
+});
+
+app.patch(
+  '/api/admin/memory/:id/revise',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid memory record ID.' });
+    }
+    const parsed = reviseMemorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid revision payload.' });
+    }
+    try {
+      const result = await reviseNationalMemoryRecord(id, parsed.data, req.dbUser?.email || 'editor');
+      await recordAudit(req.dbUser, 'REVISE_NATIONAL_MEMORY_RECORD', 'knowledge_record', String(id), {
+        versionNumber: result.version.versionNumber,
+        changeType: parsed.data.changeType,
+      });
+      res.json(result);
+    } catch (error) {
+      console.error('Revise National Memory record failed:', error);
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to revise National Memory record.' });
+    }
+  }
+);
+
+app.get('/api/coverage/national', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    const coverage = await getNationalCoverageIntelligence();
+    res.json(coverage);
+  } catch (error) {
+    console.error('National coverage intelligence failed:', error);
+    res.status(500).json({ error: 'Failed to compute National Knowledge Coverage.' });
+  }
+});
+
+app.get('/api/cities', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    const data = await getCitiesDirectory();
+    res.json(data);
+  } catch (error) {
+    console.error('Cities directory failed:', error);
+    res.status(500).json({ error: 'Failed to load City Intelligence directory.' });
+  }
+});
+
+app.get('/api/cities/:slug', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const dossier = await getCityDossierBySlug(req.params.slug);
+    if (!dossier) {
+      return res.status(404).json({ error: 'City intelligence dossier not found.' });
+    }
+    res.json(dossier);
+  } catch (error) {
+    console.error('City dossier failed:', error);
+    res.status(500).json({ error: 'Failed to load city transformation dossier.' });
+  }
+});
+
+app.get('/api/assets', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : undefined;
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region.trim() : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const data = await getNationalAssets({ category, status, region, q });
+    res.json(data);
+  } catch (error) {
+    console.error('National assets query failed:', error);
+    res.status(500).json({ error: 'Failed to load National Asset Intelligence.' });
+  }
+});
+
+app.get('/api/benchmarks', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const topic = typeof req.query.topic === 'string' ? req.query.topic.trim() : undefined;
+    const indicatorCode = typeof req.query.indicatorCode === 'string' ? req.query.indicatorCode.trim() : undefined;
+    const countriesParam = typeof req.query.countries === 'string' ? req.query.countries.trim() : '';
+    const countries = countriesParam
+      ? countriesParam.split(',').map((c) => c.trim().toUpperCase()).filter(Boolean)
+      : undefined;
+    const data = await compareEthiopiaBenchmarks({ topic, indicatorCode, countries });
+    res.json(data);
+  } catch (error) {
+    console.error('Benchmarks query failed:', error);
+    res.status(500).json({ error: 'Failed to load international benchmarking comparisons.' });
+  }
+});
+
+app.post(
+  '/api/admin/benchmarks/sync',
+  requireAuth,
+  requireRole(['admin', 'editor']),
+  async (req: AuthRequest, res) => {
+    try {
+      const topic = typeof req.body?.topic === 'string' ? req.body.topic : undefined;
+      const result = await syncBenchmarksFromWorldBank(topic);
+      await recordAudit(req.dbUser, 'SYNC_INTERNATIONAL_BENCHMARKS', 'benchmark_indicators', topic || 'all', result);
+      res.json(result);
+    } catch (error) {
+      console.error('Benchmark sync failed:', error);
+      res.status(500).json({ error: 'Failed to sync World Bank benchmark indicators.' });
+    }
+  }
+);
+
+// --- Phase 3D Addendum: National Development Observatory, Opportunity Graph, Jobs/Skills, Public Services & Climate ---
+
+app.get('/api/observatory', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : undefined;
+    const sector = typeof req.query.sector === 'string' ? req.query.sector.trim() : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region.trim() : undefined;
+    const data = await getDevelopmentObservatory({ status, sector, region });
+    res.json(data);
+  } catch (error) {
+    console.error('Development observatory query failed:', error);
+    res.status(500).json({ error: 'Failed to load National Development Observatory.' });
+  }
+});
+
+app.get('/api/observatory/:id/history', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid project ID.' });
+  }
+  try {
+    await ensureInitialSeed();
+    const detail = await getProjectObservatoryHistory(id);
+    if (!detail) {
+      return res.status(404).json({ error: 'Observatory project not found.' });
+    }
+    res.json(detail);
+  } catch (error) {
+    console.error('Observatory project history failed:', error);
+    res.status(500).json({ error: 'Failed to load observatory project change history.' });
+  }
+});
+
+app.get('/api/opportunity-graph', async (_req, res) => {
+  try {
+    await ensureInitialSeed();
+    const graph = await getEthiopiaOpportunityGraph();
+    res.json(graph);
+  } catch (error) {
+    console.error('Opportunity Graph failed:', error);
+    res.status(500).json({ error: 'Failed to load Ethiopia Opportunity Graph.' });
+  }
+});
+
+app.get('/api/jobs-skills', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const sector = typeof req.query.sector === 'string' ? req.query.sector.trim() : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region.trim() : undefined;
+    const recordKind = typeof req.query.recordKind === 'string' ? req.query.recordKind.trim() : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const data = await getJobsSkillsIntelligence({ sector, region, recordKind, q });
+    res.json(data);
+  } catch (error) {
+    console.error('Jobs & Skills intelligence failed:', error);
+    res.status(500).json({ error: 'Failed to load Jobs & Skills Intelligence.' });
+  }
+});
+
+app.get('/api/public-services', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : undefined;
+    const institution = typeof req.query.institution === 'string' ? req.query.institution.trim() : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const data = await getPublicServices({ category, institution, q });
+    res.json(data);
+  } catch (error) {
+    console.error('Public services discovery failed:', error);
+    res.status(500).json({ error: 'Failed to load Public Service Discovery directory.' });
+  }
+});
+
+app.get('/api/climate-resilience', async (req, res) => {
+  try {
+    await ensureInitialSeed();
+    const hazardOrDomain =
+      typeof req.query.hazardOrDomain === 'string' ? req.query.hazardOrDomain.trim() : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region.trim() : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const data = await getClimateResilienceIntel({ hazardOrDomain, region, q });
+    res.json(data);
+  } catch (error) {
+    console.error('Climate & resilience intelligence failed:', error);
+    res.status(500).json({ error: 'Failed to load Climate & Resilience Intelligence.' });
+  }
+});
+
+async function startServer() {
+  const PORT = Number(process.env.PORT || 3000);
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`KAKU Ethiopia server running on http://0.0.0.0:${PORT}`);
+    startAutonomousScheduler();
+  });
+}
+
+startServer();
